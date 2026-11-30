@@ -12,7 +12,7 @@
 3. 为模型按需设置上下文长度、最大输出、是否支持图片、温度和计价。
 4. 选择当前使用的模型。
 
-Provider 保存连接信息，一个 Provider 下可配置多个模型。当前支持的协议以界面可选项为准；OpenAI 兼容服务通常使用 `openai` 协议，Anthropic 服务使用 `anthropic` 协议。不同服务的 Base URL 格式可能不同，请以服务商文档为准。
+Provider 保存连接信息，一个 Provider 下可配置多个模型。协议下拉里的选项由后端从已安装的 AmritaCore 适配器注册表读取，核心新增或移除适配器时界面会跟着变，前端不再自带一份清单；OpenAI 兼容服务通常使用 `openai` 协议，Anthropic 服务使用 `anthropic` 协议。不同服务的 Base URL 格式可能不同，请以服务商文档为准。
 
 「新建 Provider」会给出一张空白表单，与选中已有 Provider 时的编辑状态互不影响：保存后作为新的 Provider 出现，不会改写原来那个的连接信息和模型列表。删除当前 Provider 后表单同样回到空白状态，重新从头填写即可。
 

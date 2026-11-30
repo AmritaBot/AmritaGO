@@ -60,6 +60,7 @@ from app.core.providers import (
     Provider,
     ProviderError,
     list_models,
+    list_protocols,
     new_provider_id,
     preset_key,
     probe_models,
@@ -407,6 +408,8 @@ async def get_providers() -> dict[str, Any]:
         "active": settings.active_model,
         "providers": [provider.to_public() for provider in await PROVIDERS.list()],
         "models": await list_models(),
+        # Shipped alongside the providers so the form never invents its own list.
+        "protocols": list_protocols(),
     }
 
 
@@ -421,8 +424,9 @@ def _validate_provider(payload: ProviderPayload) -> None:
             status_code=400,
             detail="Base URL 必须以 http:// 或 https:// 开头",
         )
-    if payload.protocol not in {"openai", "anthropic"}:
-        raise HTTPException(status_code=400, detail="协议只能是 openai 或 anthropic")
+    allowed = list_protocols()
+    if payload.protocol not in allowed:
+        raise HTTPException(status_code=400, detail=f"协议只能是 {' / '.join(allowed)}")
     seen: set[str] = set()
     for model in payload.models:
         if not model.id.strip():

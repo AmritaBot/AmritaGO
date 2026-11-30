@@ -96,11 +96,14 @@ function providerToDraft(provider: Provider): Draft {
 export function ProviderPanel({
   providers,
   models,
+  protocols,
   active,
   onReload,
 }: {
   providers: Provider[];
   models: ModelOption[];
+  /** Protocols the installed AmritaCore registers; the backend is the source. */
+  protocols: string[];
   active: string | null;
   onReload: () => void;
 }) {
@@ -128,6 +131,18 @@ export function ProviderPanel({
   const provider = creating
     ? null
     : (providers.find((item) => item.id === selected) ?? null);
+
+  /**
+   * The select renders what the backend reports, plus the saved value when it
+   * is no longer offered: a provider saved under a protocol the installed core
+   * has since dropped must still show its own entry instead of a blank field.
+   */
+  const protocolOptions =
+    draft.protocol && !protocols.includes(draft.protocol)
+      ? [...protocols, draft.protocol]
+      : protocols.length > 0
+        ? protocols
+        : [draft.protocol];
 
   const reload = useCallback(() => {
     onReload();
@@ -419,9 +434,11 @@ export function ProviderPanel({
               }
               className="h-8 rounded-md border border-border bg-background px-2 text-xs outline-none"
             >
-              <option value="openai">openai</option>
-              <option value="anthropic">anthropic</option>
-              <option value="openai-responses">openai-responses</option>
+              {protocolOptions.map((name) => (
+                <option key={name} value={name}>
+                  {name}
+                </option>
+              ))}
             </select>
           </div>
         </div>

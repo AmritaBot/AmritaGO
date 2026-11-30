@@ -765,6 +765,13 @@ export const api = {
       active: string | null;
       providers: Provider[];
       models: ModelOption[];
+      /**
+       * Protocols the installed AmritaCore registers.
+       *
+       * The form renders these instead of its own list, so a protocol the core
+       * gains (or loses) shows up without a frontend change.
+       */
+      protocols: string[];
     }>("/providers"),
   saveProvider: (provider: ProviderPayload) =>
     request<Provider>("/providers", {
