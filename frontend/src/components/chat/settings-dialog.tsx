@@ -209,7 +209,8 @@ export function SettingsDialog({
       setSettings(loadedSettings);
       setProviders(providerList.providers);
       setModels(providerList.models);
-      setProtocols(providerList.protocols);
+      // An older backend omits the field; the form must still render.
+      setProtocols(providerList.protocols ?? []);
       setActiveModel(providerList.active);
       setSkills(skillList.skills);
       setSkillDirs(skillList.directories);

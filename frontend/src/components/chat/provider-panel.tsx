@@ -69,16 +69,24 @@ interface Draft {
   api_key: string;
 }
 
-const EMPTY_DRAFT: Draft = {
-  id: null,
-  name: "",
-  base_url: "",
-  protocol: "openai",
-  max_context: null,
-  max_output: 28000,
-  enabled: true,
-  api_key: "",
-};
+/**
+ * A blank draft starts on whichever protocol the installed core offers first.
+ *
+ * The form is rendered from the backend's list, so defaulting to a fixed name
+ * here would hand a new provider a protocol that may not be registered.
+ */
+function emptyDraft(protocols: string[]): Draft {
+  return {
+    id: null,
+    name: "",
+    base_url: "",
+    protocol: protocols[0] ?? "",
+    max_context: null,
+    max_output: 28000,
+    enabled: true,
+    api_key: "",
+  };
+}
 
 function providerToDraft(provider: Provider): Draft {
   return {
@@ -107,7 +115,7 @@ export function ProviderPanel({
   active: string | null;
   onReload: () => void;
 }) {
-  const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
+  const [draft, setDraft] = useState<Draft>(() => emptyDraft(protocols));
   const [modelDraft, setModelDraft] = useState<ModelEntry>(EMPTY_MODEL);
   // The id of the entry being edited, or null while adding a new one.
   const [editingModel, setEditingModel] = useState<string | null>(null);
@@ -133,16 +141,18 @@ export function ProviderPanel({
     : (providers.find((item) => item.id === selected) ?? null);
 
   /**
-   * The select renders what the backend reports, plus the saved value when it
-   * is no longer offered: a provider saved under a protocol the installed core
-   * has since dropped must still show its own entry instead of a blank field.
+   * Existing providers keep their stored protocol even when the installed core
+   * no longer registers it: the value is still saved, so the field has to show
+   * it rather than fall back to something else. A new provider only ever picks
+   * from what the backend reports.
    */
   const protocolOptions =
-    draft.protocol && !protocols.includes(draft.protocol)
+    draft.id !== null && draft.protocol && !protocols.includes(draft.protocol)
       ? [...protocols, draft.protocol]
-      : protocols.length > 0
-        ? protocols
-        : [draft.protocol];
+      : protocols;
+  // An empty list means the core registers no adapter at all: say so instead of
+  // rendering a select with nothing in it.
+  const noProtocols = protocols.length === 0;
 
   const reload = useCallback(() => {
     onReload();
@@ -201,6 +211,10 @@ export function ProviderPanel({
     }
     if (!/^https?:\/\//.test(draft.base_url.trim())) {
       toast.error("Base URL 必须以 http:// 或 https:// 开头");
+      return;
+    }
+    if (!draft.protocol) {
+      toast.error("当前安装的 AmritaCore 没有可用的模型协议适配器");
       return;
     }
     setSaving(true);
@@ -306,7 +320,7 @@ export function ProviderPanel({
     try {
       await api.deleteProvider(selected);
       setSelected(null);
-      setDraft(EMPTY_DRAFT);
+      setDraft(emptyDraft(protocols));
       // Keep auto-select from binding this blank draft to a surviving provider.
       setCreating(true);
       reload();
@@ -365,7 +379,7 @@ export function ProviderPanel({
           onClick={() => {
             setCreating(true);
             setSelected(null);
-            setDraft(EMPTY_DRAFT);
+            setDraft(emptyDraft(protocols));
             setProbed([]);
             setProbeError(null);
           }}
@@ -432,6 +446,7 @@ export function ProviderPanel({
               onChange={(event) =>
                 setDraft((prev) => ({ ...prev, protocol: event.target.value }))
               }
+              disabled={noProtocols}
               className="h-8 rounded-md border border-border bg-background px-2 text-xs outline-none"
             >
               {protocolOptions.map((name) => (
@@ -440,6 +455,11 @@ export function ProviderPanel({
                 </option>
               ))}
             </select>
+            {noProtocols && (
+              <p className="text-xs text-muted-foreground">
+                当前安装的 AmritaCore 没有注册任何模型协议，无法保存 Provider。
+              </p>
+            )}
           </div>
         </div>
 

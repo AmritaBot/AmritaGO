@@ -182,7 +182,9 @@ class ProviderPayload(BaseModel):
     id: str | None = None
     name: str
     base_url: str
-    protocol: str = "openai"
+    # Omitted means "whatever this core offers first"; an explicit empty value
+    # is still rejected, so a broken client cannot slip through.
+    protocol: str | None = None
     max_context: int | None = None
     max_output: int = 28000
     enabled: bool = True
@@ -413,7 +415,17 @@ async def get_providers() -> dict[str, Any]:
     }
 
 
-def _validate_provider(payload: ProviderPayload) -> None:
+def _validate_provider(
+    payload: ProviderPayload, existing: "Provider | None" = None
+) -> None:
+    """Check a submitted provider, tolerating a protocol the core has dropped.
+
+    A provider saved under a protocol this core no longer registers must stay
+    editable: refusing the whole payload would block unrelated edits, and the
+    user has no way to retype the stored value. Keeping it is therefore
+    allowed while it is unchanged, and anything new has to come from the
+    registry.
+    """
     if not payload.name.strip():
         raise HTTPException(status_code=400, detail="名称不能为空")
     base = payload.base_url.strip()
@@ -425,7 +437,13 @@ def _validate_provider(payload: ProviderPayload) -> None:
             detail="Base URL 必须以 http:// 或 https:// 开头",
         )
     allowed = list_protocols()
-    if payload.protocol not in allowed:
+    unchanged = existing is not None and payload.protocol == existing.protocol
+    if payload.protocol not in allowed and not unchanged:
+        if not allowed:
+            raise HTTPException(
+                status_code=400,
+                detail="当前安装的 AmritaCore 没有可用的模型协议适配器",
+            )
         raise HTTPException(status_code=400, detail=f"协议只能是 {' / '.join(allowed)}")
     seen: set[str] = set()
     for model in payload.models:
@@ -447,13 +465,25 @@ def _validate_provider(payload: ProviderPayload) -> None:
 @app.post(f"{API}/providers")
 async def upsert_provider(payload: ProviderPayload) -> dict[str, Any]:
     """Create or update a provider. Omitting ``api_key`` keeps the stored one."""
-    _validate_provider(payload)
     existing = await PROVIDERS.get(payload.id) if payload.id else None
+    protocol = payload.protocol
+    if protocol is None:
+        # An omitted protocol means the caller has no preference: take the
+        # first one this core registers, since a fixed default may not exist.
+        available = list_protocols()
+        if not available:
+            raise HTTPException(
+                status_code=400,
+                detail="当前安装的 AmritaCore 没有可用的模型协议适配器",
+            )
+        protocol = available[0]
+        payload = payload.model_copy(update={"protocol": protocol})
+    _validate_provider(payload, existing)
     provider = Provider(
         id=payload.id or new_provider_id(payload.name),
         name=payload.name.strip(),
         base_url=payload.base_url.strip().rstrip("/"),
-        protocol=payload.protocol,
+        protocol=protocol,
         max_context=payload.max_context,
         max_output=payload.max_output,
         enabled=payload.enabled,

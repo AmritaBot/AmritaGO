@@ -431,15 +431,16 @@ def list_protocols() -> list[str]:
     the list shows without a registered adapter fails only at request time.
     Reading the registry keeps the two in step, and ``__main__`` is filtered
     because it is an alias for the default OpenAI adapter, not a user choice.
+
+    An empty result is passed through rather than padded with a default: a
+    core with no adapter registered cannot serve any request, so the form has
+    to say so instead of offering a name that only fails later.
     """
     try:
         from amrita_core.base.adapter import AdapterManager
     except ImportError:  # pragma: no cover - core without adapters
-        return ["openai"]
-    names = sorted(name for name in AdapterManager().get_adapters() if name != "__main__")
-    # The form needs at least one choice; a core with no adapter registered is
-    # broken in a way this list cannot describe, so fall back to the default.
-    return names or ["openai"]
+        return []
+    return sorted(name for name in AdapterManager().get_adapters() if name != "__main__")
 
 
 # Probing
