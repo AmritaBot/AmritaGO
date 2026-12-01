@@ -176,6 +176,8 @@ export function SettingsDialog({
   const [activeTab, setActiveTab] = useState<SettingsTab>(tab);
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [providers, setProviders] = useState<Provider[]>([]);
+  // What the backend says the installed core can speak; the form renders this.
+  const [protocols, setProtocols] = useState<string[]>([]);
   const [models, setModels] = useState<ModelOption[]>([]);
   const [activeModel, setActiveModel] = useState<string | null>(null);
   const [skills, setSkills] = useState<Skill[]>([]);
@@ -207,6 +209,8 @@ export function SettingsDialog({
       setSettings(loadedSettings);
       setProviders(providerList.providers);
       setModels(providerList.models);
+      // An older backend omits the field; the form must still render.
+      setProtocols(providerList.protocols ?? []);
       setActiveModel(providerList.active);
       setSkills(skillList.skills);
       setSkillDirs(skillList.directories);
@@ -343,6 +347,7 @@ export function SettingsDialog({
               <ProviderPanel
                 providers={providers}
                 models={models}
+                protocols={protocols}
                 active={activeModel}
                 onReload={() => {
                   void reload();
