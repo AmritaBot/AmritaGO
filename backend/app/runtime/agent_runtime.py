@@ -29,7 +29,7 @@ from amrita_core.preset import MultiPresetManager
 from amrita_core.tools.manager import MultiToolsManager
 from amrita_core.tools.mcp import MultiClientManager
 from amrita_core.types import Function, MemoryModel, Message, ModelPreset, ToolCall, ToolResult
-from amrita_core.types.preset import resolve_max_context
+from amrita_core.types.preset import ThinkingConfig, resolve_max_context
 from amrita_sense.logging import logger
 
 from app.agents import AgentPreset
@@ -458,6 +458,31 @@ def _compaction_outcome(
     }
 
 
+def _preset_for_agent(preset: ModelPreset, agent: AgentPreset | None) -> ModelPreset:
+    """Apply the mode's thinking switch to the model preset.
+
+    "The model can think" is not "this mode should think": a reasoning channel
+    costs tokens and forces ``tool_choice`` down to ``auto``, which some modes
+    must keep. ``None`` leaves the model's own setting alone, ``False`` sends no
+    thinking block at all — including the effort key, or the request would still
+    ask for reasoning — and ``True`` asks for the channel even when the model
+    entry does not, because the mode was set that way on purpose.
+    """
+    if agent is None or agent.thinking is None:
+        return preset
+    if not agent.thinking:
+        if preset.thinking_config is None:
+            return preset
+        return preset.model_copy(update={"thinking_config": None})
+    config = preset.thinking_config
+    if config is not None and (config.thinking_type == "enabled" or config.enable_thinking):
+        return preset
+    base = config or ThinkingConfig(thinking_effort=None, content_mode="optional")
+    return preset.model_copy(
+        update={"thinking_config": base.model_copy(update={"thinking_type": "enabled"})}
+    )
+
+
 async def _iter_events(
     *,
     session_id: str,
@@ -472,6 +497,9 @@ async def _iter_events(
 ) -> AsyncGenerator[dict[str, Any], None]:
     fallback_watch.start_turn()
 
+    # The mode's thinking switch wins over the model entry, so compaction and
+    # the request itself see the same preset.
+    preset = _preset_for_agent(preset, agent)
     catalog = await CapabilityCatalog.collect(
         settings, agent, requested_access=requested_access, session_id=session_id
     )

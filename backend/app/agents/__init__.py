@@ -58,6 +58,11 @@ class AgentPreset:
     memory: str | None = None
     # ``None`` -> use AmritaCore's default Jinja2 template.
     template: str | None = None
+    # Whether this mode may ask the provider for its reasoning channel.
+    # ``None`` follows the model's own setting; ``False`` overrides it off,
+    # because a model that only "sometimes" supports thinking should not be
+    # trusted to decide for the whole mode.
+    thinking: bool | None = None
     prompt: str = ""
     path: Path | None = None
     scope: str = "user"
@@ -189,6 +194,16 @@ def parse_preset(path: Path, scope: str = "user") -> AgentPreset:
         except ValueError as exc:
             raise AgentPresetError(str(exc)) from exc
 
+    thinking = meta.get("thinking")
+    if thinking is None and "enable_thinking" in meta:
+        # The old key was parsed and then ignored; honour it now instead of
+        # silently keeping a file that asks for something we no longer read.
+        thinking = meta.get("enable_thinking")
+    if thinking is not None and not isinstance(thinking, bool):
+        # YAML turns ``yes``/``on`` into a bool already; a string here is a
+        # typo such as ``thinking: maybe``, and guessing would hide it.
+        raise AgentPresetError("`thinking` must be true or false")
+
     template = meta.get("template")
     if template is not None and not isinstance(template, str):
         raise AgentPresetError("`template` must be a string")
@@ -208,6 +223,7 @@ def parse_preset(path: Path, scope: str = "user") -> AgentPreset:
         "access",
         "workflow",
         "memory",
+        "thinking",
         "enable_thinking",
         "template",
     }
@@ -222,6 +238,7 @@ def parse_preset(path: Path, scope: str = "user") -> AgentPreset:
         access=access,
         workflow=workflow,
         memory=memory,
+        thinking=thinking,
         template=template or None,
         prompt=body or str(meta.get("prompt") or ""),
         path=path,
@@ -381,6 +398,7 @@ def to_public(preset: AgentPreset) -> dict[str, Any]:
         "workflow_mode": workflow.mode if workflow else None,
         "workflow_mode_label": workflow.mode_label if workflow else None,
         "memory": preset.memory,
+        "thinking": preset.thinking,
         "scope": preset.scope,
         # True when this file overrides a built-in mode.
         "shadows_builtin": preset.scope != "builtin" and preset.name in BUILTIN_NAMES,

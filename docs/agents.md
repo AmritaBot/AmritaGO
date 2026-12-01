@@ -40,6 +40,7 @@ workflow: react
 | `access` | 可选的访问模式上限：`readonly`、`workspace`、`full`。 |
 | `workflow` | 固定工作流；可用 `chat`、`react`、`react-step` 或已注册的插件工作流。省略时跟随全局选择。 |
 | `memory` | 设置为 `session` 时提供本会话临时记忆目录。 |
+| `thinking` | 是否向服务商请求原生思考（推理通道）。省略则跟随模型自己的开关；`false` 强制不发思考相关参数，`true` 强制开启，模型不支持时会报错。旧字段 `enable_thinking` 仍被识别，但建议改用 `thinking`。 |
 | `template` | 可选的 Jinja2 模板；通常省略并使用 AmritaCore 默认模板。 |
 
 正文是系统提示词，不要在 front matter 后再加第二段 YAML。需要在正文单独写 `---` 时，将行首写成 `\---`。
