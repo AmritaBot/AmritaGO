@@ -469,7 +469,8 @@ async def upsert_provider(payload: ProviderPayload) -> dict[str, Any]:
     protocol = payload.protocol
     if protocol is None:
         # An omitted protocol means the caller has no preference: take the
-        # first one this core registers, since a fixed default may not exist.
+        # first one this core registers, which list_protocols orders with the
+        # OpenAI shape ahead of the rest.
         available = list_protocols()
         if not available:
             raise HTTPException(

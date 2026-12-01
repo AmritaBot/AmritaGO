@@ -423,6 +423,16 @@ async def list_models() -> list[dict[str, Any]]:
 # Protocols
 
 
+# The protocol most endpoints speak, used as the default for a new provider.
+DEFAULT_PROTOCOL = "openai"
+
+
+def _default_protocol_first(names: list[str]) -> list[str]:
+    if DEFAULT_PROTOCOL in names:
+        return [DEFAULT_PROTOCOL, *(name for name in names if name != DEFAULT_PROTOCOL)]
+    return names
+
+
 def list_protocols() -> list[str]:
     """Protocols the installed AmritaCore can actually speak.
 
@@ -435,12 +445,18 @@ def list_protocols() -> list[str]:
     An empty result is passed through rather than padded with a default: a
     core with no adapter registered cannot serve any request, so the form has
     to say so instead of offering a name that only fails later.
+
+    ``openai`` leads when it is registered. The callers take the first entry as
+    the default for a new provider, and most endpoints speak the OpenAI shape;
+    letting the alphabet decide would hand an OpenAI-compatible gateway the
+    ``anthropic`` adapter and fail on the first request.
     """
     try:
         from amrita_core.base.adapter import AdapterManager
     except ImportError:  # pragma: no cover - core without adapters
         return []
-    return sorted(name for name in AdapterManager().get_adapters() if name != "__main__")
+    names = sorted(name for name in AdapterManager().get_adapters() if name != "__main__")
+    return _default_protocol_first(names)
 
 
 # Probing
@@ -521,9 +537,7 @@ def _multimodal_of(item: dict[str, Any]) -> bool | None:
     return None
 
 
-def _adapter_for(
-    base_url: str, api_key: str, protocol: str
-) -> tuple[Any, Any] | None:
+def _adapter_for(base_url: str, api_key: str, protocol: str) -> tuple[Any, Any] | None:
     """The adapter's own catalogue, when it can fetch one.
 
     AmritaCore 1.4 gives every built-in adapter ``fetch_models``, and it reads
@@ -551,9 +565,7 @@ def _adapter_for(
     )
 
 
-async def _fetch_via_adapter(
-    base_url: str, api_key: str, protocol: str
-) -> list[ProbeModel] | None:
+async def _fetch_via_adapter(base_url: str, api_key: str, protocol: str) -> list[ProbeModel] | None:
     resolved = _adapter_for(base_url, api_key, protocol)
     if resolved is None:
         return None
@@ -620,7 +632,9 @@ async def probe_models(
             details=via_adapter,
             latency_ms=int((time.monotonic() - started) * 1000),
         )
-    if protocol == "anthropic":
+    # ``claude`` is the same adapter under its own name: an Anthropic-shaped
+    # endpoint wants those headers, not a bearer token.
+    if protocol in {"anthropic", "claude"}:
         url = f"{base}/v1/models"
         headers = {
             "x-api-key": api_key,
@@ -684,6 +698,7 @@ async def probe_models(
 
 
 __all__ = [
+    "DEFAULT_PROTOCOL",
     "PROVIDERS",
     "Credentials",
     "ModelEntry",
