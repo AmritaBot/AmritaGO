@@ -171,7 +171,10 @@ class ModelPayload(BaseModel):
     multimodal: bool = False
     temperature: float = 0.7
     top_p: float = 0.8
-    thinking: bool = True
+    # Off unless the caller asks: plenty of models reject a thinking request
+    # outright, and a default here would turn "just add a model" into an error
+    # the user never chose.
+    thinking: bool = False
     thinking_effort: str | None = None
     price_in: float | None = None
     price_out: float | None = None
@@ -261,6 +264,8 @@ access:
 # Set a session scratch directory for plans and notes, or omit it.
 
 # memory: session
+# Ask the provider for its reasoning channel, or omit to follow the model.
+# thinking: false
 ---
 你是 {title}。
 """
@@ -415,9 +420,7 @@ async def get_providers() -> dict[str, Any]:
     }
 
 
-def _validate_provider(
-    payload: ProviderPayload, existing: "Provider | None" = None
-) -> None:
+def _validate_provider(payload: ProviderPayload, existing: "Provider | None" = None) -> None:
     """Check a submitted provider, tolerating a protocol the core has dropped.
 
     A provider saved under a protocol this core no longer registers must stay

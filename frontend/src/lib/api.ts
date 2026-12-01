@@ -280,6 +280,11 @@ export interface AgentPreset {
   workflow_mode_label: string | null;
   /** ``"session"`` -> per-conversation scratch directory for plans/notes. */
   memory: "session" | null;
+  /**
+   * Whether this mode may ask the provider for its reasoning channel.
+   * ``null`` follows the model's own switch, ``false`` forces it off.
+   */
+  thinking: boolean | null;
   scope: "builtin" | "user" | "workspace";
   /** This file overrides a built-in mode; deleting it restores the built-in. */
   shadows_builtin: boolean;

@@ -315,6 +315,14 @@ export function AgentEditor({
               </dd>
               <dt className="text-muted-foreground">会话记忆</dt>
               <dd>{detail.memory === "session" ? "已挂载" : "未挂载"}</dd>
+              <dt className="text-muted-foreground">原生思考</dt>
+              <dd>
+                {detail.thinking === null
+                  ? "跟随模型设置"
+                  : detail.thinking
+                    ? "强制开启（模型需支持）"
+                    : "强制关闭"}
+              </dd>
             </dl>
             <div className="flex flex-col gap-1.5">
               <span className="text-xs text-muted-foreground">
@@ -409,6 +417,12 @@ export function AgentEditor({
                     <span>
                       <code>access</code> 写 <code>[readonly]</code>{" "}
                       即限制为只读；不写表示 三种权限都可用。
+                    </span>
+                    <span>
+                      <code>thinking</code> 控制这个预设是否向服务商请求原生思考：
+                      不写跟随模型自己的开关，写 <code>false</code> 连
+                      <code>thinking_effort</code> 一起不发，写 <code>true</code>{" "}
+                      则强制开启——模型不支持时会报错。
                     </span>
                     <span>
                       <code>memory: session</code> 挂载一个会话临时目录 （
