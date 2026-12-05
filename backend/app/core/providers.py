@@ -1,7 +1,7 @@
 """Providers: an endpoint plus a key, with the models on top.
 
-Metadata lives in ``providers/registry.json``, the API key (and optional extra
-headers) in ``providers/<id>/credentials.enc``, so the provider list can be
+Metadata lives in `providers/registry.json`, the API key (and optional extra
+headers) in `providers/<id>/credentials.enc`, so the provider list can be
 read and shown without touching secrets. A :class:`ModelPreset` is derived on
 demand and never persisted: editing a base URL fixes every model behind it.
 """
@@ -42,9 +42,9 @@ class ModelEntry(BaseModel):
     top_p: float = 0.8
     # Ask for the provider's own reasoning channel; off by default, not every model takes it.
     thinking: bool = False
-    # Reasoning effort sent as ``reasoning_effort``; unset keeps the core default.
+    # Reasoning effort sent as `reasoning_effort`; unset keeps the core default.
     thinking_effort: str | None = None
-    # Optional per-1k-token prices, in ``currency``.
+    # Optional per-1k-token prices, in `currency`.
     price_in: float | None = None
     price_out: float | None = None
     currency: str = "USD"
@@ -323,10 +323,10 @@ def new_provider_id(name: str) -> str:
 
 
 def _thinking_config(entry: ModelEntry) -> dict[str, Any] | None:
-    """Reasoning knobs for this model, or ``None`` to send none.
+    """Reasoning knobs for this model, or `None` to send none.
 
-    ``thinking`` asks for the provider's own reasoning channel; ``thinking_effort``
-    is the ``reasoning_effort`` level. Either alone is meaningful, so the block
+    `thinking` asks for the provider's own reasoning channel; `thinking_effort`
+    is the `reasoning_effort` level. Either alone is meaningful, so the block
     exists when either is set — and when only the flag is set the effort key is
     omitted, leaving AmritaCore's default in charge.
     """
@@ -386,7 +386,7 @@ def split_key(key: str) -> tuple[str, str]:
 
 
 async def resolve_preset(key: str | None) -> ModelPreset | None:
-    """Turn a stored ``provider::model`` reference into a usable preset."""
+    """Turn a stored `provider::model` reference into a usable preset."""
     if not key:
         return None
     provider_id, model_id = split_key(key)
@@ -439,17 +439,17 @@ def list_protocols() -> list[str]:
     The form used to hardcode a handful of names, which silently drifted: a
     protocol the core registers but the list omits cannot be picked, and one
     the list shows without a registered adapter fails only at request time.
-    Reading the registry keeps the two in step, and ``__main__`` is filtered
+    Reading the registry keeps the two in step, and `__main__` is filtered
     because it is an alias for the default OpenAI adapter, not a user choice.
 
     An empty result is passed through rather than padded with a default: a
     core with no adapter registered cannot serve any request, so the form has
     to say so instead of offering a name that only fails later.
 
-    ``openai`` leads when it is registered. The callers take the first entry as
+    `openai` leads when it is registered. The callers take the first entry as
     the default for a new provider, and most endpoints speak the OpenAI shape;
     letting the alphabet decide would hand an OpenAI-compatible gateway the
-    ``anthropic`` adapter and fail on the first request.
+    `anthropic` adapter and fail on the first request.
     """
     try:
         from amrita_core.base.adapter import AdapterManager
@@ -480,8 +480,7 @@ class ProbeModel(BaseModel):
 class ProbeResult(BaseModel):
     ok: bool
     models: list[str] = Field(default_factory=list)
-    # ``models`` stays a plain id list for callers that only need names; the
-    # details carry the metadata the form fills in.
+    # `models` is a plain id list; the details carry the form's metadata.
     details: list[ProbeModel] = Field(default_factory=list)
     error: str | None = None
     latency_ms: int | None = None
@@ -540,7 +539,7 @@ def _multimodal_of(item: dict[str, Any]) -> bool | None:
 def _adapter_for(base_url: str, api_key: str, protocol: str) -> tuple[Any, Any] | None:
     """The adapter's own catalogue, when it can fetch one.
 
-    AmritaCore 1.4 gives every built-in adapter ``fetch_models``, and it reads
+    AmritaCore 1.4 gives every built-in adapter `fetch_models`, and it reads
     the metadata each provider publishes (context window, modalities). Using it
     means one code path knows the wire format; the raw HTTP probe below stays
     as the fallback for protocols we have no adapter for.
@@ -551,8 +550,7 @@ def _adapter_for(base_url: str, api_key: str, protocol: str) -> tuple[Any, Any] 
     except ImportError:  # pragma: no cover - core without the feature
         return None
     adapter = AdapterManager().safe_get_adapter(protocol)
-    # ``features`` and ``fetch_models`` only exist from core 1.4 on; an older
-    # core simply falls through to the raw probe.
+    # `features`/`fetch_models` exist from core 1.4; older cores use the raw probe.
     features = getattr(adapter, "features", None) if adapter is not None else None
     if adapter is None or not getattr(features, "fetch_models", False):
         return None
@@ -577,9 +575,7 @@ async def _fetch_via_adapter(base_url: str, api_key: str, protocol: str) -> list
         return None
     out: list[ProbeModel] = []
     for info in infos:
-        # ``ModelInfo`` only names the common fields; the rest of the provider's
-        # payload is kept as extras, so the same helpers the raw probe uses can
-        # still find a context window under ``context_length`` or a nested key.
+        # `ModelInfo` keeps unknown provider fields as extras for the raw-probe helpers.
         raw = info.model_dump() if hasattr(info, "model_dump") else {}
         modalities = getattr(info, "input_modalities", None)
         multimodal: bool | None = None
@@ -610,12 +606,12 @@ async def probe_models(
 ) -> ProbeResult:
     """Ask the endpoint which models it serves.
 
-    A provider that does not implement ``/models`` is not broken — plenty of
-    OpenAI-compatible gateways skip it — so a failure returns ``ok=False`` with
+    A provider that does not implement `/models` is not broken — plenty of
+    OpenAI-compatible gateways skip it — so a failure returns `ok=False` with
     the reason and the form stays usable for manual entry.
 
-    ``extra_headers`` are the ones stored next to the key. A gateway that wants
-    ``api-key: …`` instead of ``Authorization`` (Azure-style) or a project id
+    `extra_headers` are the ones stored next to the key. A gateway that wants
+    `api-key: …` instead of `Authorization` (Azure-style) or a project id
     rejects an unauthenticated probe with 401, so the probe must send exactly
     what a real request would.
     """
@@ -632,8 +628,7 @@ async def probe_models(
             details=via_adapter,
             latency_ms=int((time.monotonic() - started) * 1000),
         )
-    # ``claude`` is the same adapter under its own name: an Anthropic-shaped
-    # endpoint wants those headers, not a bearer token.
+    # `claude` is the same adapter under its own name (Anthropic-shaped headers).
     if protocol in {"anthropic", "claude"}:
         url = f"{base}/v1/models"
         headers = {

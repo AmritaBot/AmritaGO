@@ -5,7 +5,7 @@ the directory is kept in a state file and refreshed from the shell's own OSC 7
 report. Completion comes from the OSC 133/633 markers the script emits, with a
 per-session nonce so command output cannot forge an exit code.
 
-Output is capped and spilled to ``~/.amrita/shell``.
+Output is capped and spilled to `~/.amrita/shell`.
 """
 
 from __future__ import annotations
@@ -28,12 +28,12 @@ from typing import Any, Literal
 from app.core.config import PATHS
 from app.core.paths_translate import bash_style_for, native_path, shell_path
 
-# A session family, not an executable: ``unix`` covers bash and zsh.
+# A session family, not an executable: `unix` covers bash and zsh.
 ShellKind = Literal["pwsh", "unix"]
-# The program inside a family; ``wsl`` is bash in the Linux namespace, with its own paths.
+# The program inside a family; `wsl` is bash in the Linux namespace, with its own paths.
 ShellFlavour = Literal["bash", "zsh", "pwsh", "wsl"]
 
-# Preference order when a unix session pins none; ``wsl`` is absent on purpose.
+# Preference order when a unix session pins none; `wsl` is absent on purpose.
 UNIX_FLAVOURS: tuple[ShellFlavour, ...] = ("bash", "zsh")
 
 # Every flavour a user may pick explicitly.
@@ -58,8 +58,8 @@ class ShellUnavailable(RuntimeError):
 def _terminate(proc: asyncio.subprocess.Process) -> None:
     """Kill the shell *and* everything it started.
 
-    The shell runs in its own session, so one ``killpg`` reaches the command's
-    children too. Killing only bash would leave a long-running ``journalctl``
+    The shell runs in its own session, so one `killpg` reaches the command's
+    children too. Killing only bash would leave a long-running `journalctl`
     alive with a closed output pipe — invisible, unkillable from the UI, and
     still burning CPU after the user cancelled the call.
     """
@@ -77,7 +77,7 @@ def _terminate(proc: asyncio.subprocess.Process) -> None:
 
 
 def _is_wsl_launcher(path: str | None) -> bool:
-    """True for ``wsl.exe`` and the legacy ``System32\\bash.exe`` shim."""
+    """True for `wsl.exe` and the legacy `System32\\bash.exe` shim."""
     if not path:
         return False
     candidate = Path(path)
@@ -88,7 +88,7 @@ def _is_wsl_launcher(path: str | None) -> bool:
 
 
 def _wsl_executable() -> str | None:
-    """``wsl.exe``, or the legacy ``System32\\bash.exe`` shim as a fallback."""
+    """`wsl.exe`, or the legacy `System32\\bash.exe` shim as a fallback."""
     if os.name != "nt":
         return None
     wsl = shutil.which("wsl")
@@ -100,9 +100,9 @@ def _wsl_executable() -> str | None:
 
 @lru_cache(maxsize=1)
 def wsl_distros() -> tuple[str, ...]:
-    """Installed WSL distributions, or ``()`` when WSL is unusable.
+    """Installed WSL distributions, or `()` when WSL is unusable.
 
-    ``wsl.exe -l -q`` writes UTF-16LE on most builds and UTF-8 when redirected
+    `wsl.exe -l -q` writes UTF-16LE on most builds and UTF-8 when redirected
     on others, so both are accepted.
     """
     exe = _wsl_executable()
@@ -143,7 +143,7 @@ def executable(kind: ShellKind, flavour: str | None = None) -> str | None:
         return shutil.which(flavour)
     for candidate in UNIX_FLAVOURS:
         found = shutil.which(candidate)
-        # ``System32\\bash.exe`` is WSL, not a native bash; auto picks WSL below.
+        # `System32\\bash.exe` is WSL, not a native bash; auto picks WSL below.
         if found and not _is_wsl_launcher(found):
             return found
     if wsl_available():
@@ -179,7 +179,7 @@ def detect_flavour(kind: ShellKind) -> ShellFlavour:
 
 
 def available_shells() -> list[ShellKind]:
-    # ``unix`` is available when any POSIX bash can run, WSL included.
+    # `unix` is available when any POSIX bash can run, WSL included.
     return [kind for kind in ("pwsh", "unix") if executable(kind)]
 
 
@@ -251,7 +251,7 @@ def _bash_script(
     init: str = "",
     style: str = "wsl",
 ) -> str:
-    # ``start_dir`` is already in the shell's own form.
+    # `start_dir` is already in the shell's own form.
     setup = f"{init}\n" if init.strip() else ""
     return (
         "set -o pipefail\n"
@@ -326,7 +326,7 @@ def _uri_to_cwd(value: str, kind: ShellKind) -> str | None:
     if not raw:
         return None
     if kind == "pwsh" and re.match(r"^/[A-Za-z]:", raw):
-        # ``file:///C:/x`` becomes a native path: the state file is written that way.
+        # `file:///C:/x` becomes a native path: the state file is written that way.
         raw = raw[1:].replace("/", "\\")
     return raw
 
@@ -376,12 +376,12 @@ def strip_marker(
 class ShellSession:
     kind: ShellKind
     cwd: Path
-    # ``bash`` / ``zsh`` / ``pwsh``. Defaults to whatever is installed.
+    # `bash` / `zsh` / `pwsh`. Defaults to whatever is installed.
     flavour: str = ""
     max_output_bytes: int = DEFAULT_MAX_OUTPUT_BYTES
     # Configured interpreter path; empty means "whatever is on PATH".
     executable_path: str = ""
-    # Snippet run before every command, e.g. ``source ~/.bashrc``.
+    # Snippet run before every command, e.g. `source ~/.bashrc`.
     init_commands: str = ""
     # Codec for the process output; UTF-8 unless the shell emits the OEM page.
     output_encoding: str = "utf-8"
@@ -403,7 +403,7 @@ class ShellSession:
         return state_dir() / f"{self.kind}-{digest}.cwd"
 
     def resolved_executable(self) -> str | None:
-        """The configured path if it exists, else the shell on ``PATH``."""
+        """The configured path if it exists, else the shell on `PATH`."""
         configured = self.executable_path.strip().strip('"')
         if not configured:
             return executable(self.kind, self.flavour or None)
@@ -449,7 +449,7 @@ class ShellSession:
 
     @property
     def path_style(self) -> str:
-        """``wsl`` or ``msys``; unused for pwsh."""
+        """`wsl` or `msys`; unused for pwsh."""
         if self.kind != "unix":
             return "native"
         return bash_style_for(self.flavour, self.executable_path)
@@ -457,7 +457,7 @@ class ShellSession:
     def _saved_dir(self) -> str | None:
         """The directory the previous run ended in, in the shell's own form.
 
-        Kept verbatim: a WSL ``cd /tmp`` has no Windows equivalent.
+        Kept verbatim: a WSL `cd /tmp` has no Windows equivalent.
         """
         try:
             saved = self.state_file.read_text(encoding="utf-8").strip()
@@ -466,7 +466,7 @@ class ShellSession:
         return saved or None
 
     def launch_dir(self) -> str:
-        """The path handed to the shell's ``cd``/``Set-Location``."""
+        """The path handed to the shell's `cd`/`Set-Location`."""
         saved = self._saved_dir()
         if saved:
             if self.kind == "unix" and saved.startswith("/"):
@@ -528,7 +528,7 @@ class ShellSession:
                 )
                 script_arg = shell_path("bash", script_path, self.path_style)
                 if Path(exe).name.lower() == "wsl.exe":
-                    # ``wsl.exe`` needs ``--exec`` and the script path in WSL form.
+                    # `wsl.exe` needs `--exec` and the script path in WSL form.
                     argv = [exe]
                     if self.wsl_distro.strip():
                         argv += ["-d", self.wsl_distro.strip()]
@@ -561,7 +561,7 @@ class ShellSession:
 
             env = os.environ.copy()
             env.update(extra_env or {})
-            # ``None`` waits forever; the caller's own cap is what bounds a run.
+            # `None` waits forever; the caller's own cap is what bounds a run.
             limit = None if timeout <= 0 else max(1.0, timeout)
 
             # The process cwd stays native; only the script text uses the shell's form.
@@ -644,7 +644,7 @@ class ShellSession:
 
 
 class ShellManager:
-    """One logical session per ``(kind, flavour, cwd, executable, distro)``.
+    """One logical session per `(kind, flavour, cwd, executable, distro)`.
 
     The directory survives while the process does not: every run is a fresh
     interpreter that starts where the previous one finished.

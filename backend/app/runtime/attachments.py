@@ -1,7 +1,7 @@
 """Attachments: images pasted into the composer and long text turned into files.
 
-An image is stored as a data URL and passed on as ``ImageContent``; a long
-paste is written under ``~/.amrita/attachments`` and referenced by path. Both
+An image is stored as a data URL and passed on as `ImageContent`; a long
+paste is written under `~/.amrita/attachments` and referenced by path. Both
 are per-conversation state, so they stay out of the workspace.
 """
 
@@ -148,7 +148,7 @@ def delete(attachment_id: str) -> bool:
 def to_content(items: list[Attachment]) -> list[dict[str, Any]]:
     """Convert attachments into the content items AmritaCore understands.
 
-    Images become ``image_url`` items; text files become a short text item that
+    Images become `image_url` items; text files become a short text item that
     names the path, because the model can read the file itself and echoing a
     long paste back into the context is exactly what this feature avoids.
     """
@@ -172,7 +172,7 @@ def to_content(items: list[Attachment]) -> list[dict[str, Any]]:
 def build_user_content(text: str, attachments: list[dict[str, Any]]) -> UserContent:
     """A plain string when there is nothing attached, content items otherwise.
 
-    Keeping the plain-string case matters: a bare ``str`` is what every adapter
+    Keeping the plain-string case matters: a bare `str` is what every adapter
     has always received, and some gateways are strict about arrays.
     """
     if not attachments:

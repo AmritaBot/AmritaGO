@@ -1,6 +1,6 @@
 """Capability composition at the AmritaCore backend boundary.
 
-Each run gets a fresh ``MultiToolsManager`` built from the active plugin
+Each run gets a fresh `MultiToolsManager` built from the active plugin
 snapshot: presets filter tools by glob, MCP servers by glob, and skills by the
 global switch. Nothing is registered into AmritaCore's global managers.
 """
@@ -23,7 +23,7 @@ from app.capabilities.skills import SkillInfo, discover_skills_sync
 from app.plugins import PLUGINS, MCPDeclaration, PluginInfo
 from app.runtime.workflows import WORKFLOWS, WorkflowSpec
 
-# Deferred type imports avoid a cycle through ``app.agents.permissions``.
+# Deferred type imports avoid a cycle through `app.agents.permissions`.
 if TYPE_CHECKING:
     from app.agents import AgentPreset
     from app.core.settings import AppSettings
@@ -81,12 +81,12 @@ def _bind_run_context(
     """Attach the run's settings, session and access mode to what a tool receives."""
     if not tool.custom_run:
         return tool
-    # ``custom_run`` selects the context-style signature from Core's function union.
+    # `custom_run` selects the context-style signature from Core's function union.
     context_func = cast(Callable[[ToolContext], Awaitable[str | None]], tool.func)
     dict_func = cast(Callable[[dict[str, Any]], Awaitable[str]], tool.func)
 
     async def bound(raw: ToolContext | dict[str, Any]) -> str | None:
-        # Forward dict inputs unchanged if Core's ``custom_run`` contract changes.
+        # Forward dict inputs unchanged if Core's `custom_run` contract changes.
         if not isinstance(raw, ToolContext):
             return await dict_func(raw)
         return await context_func(
@@ -123,7 +123,7 @@ class CapabilityCatalog:
     ) -> CapabilityCatalog:
         """Compose a catalog for one run.
 
-        ``requested_access`` is what the client asked for; the preset narrows
+        `requested_access` is what the client asked for; the preset narrows
         it. Resolving it here (rather than in each tool) means every capability
         — plugin tools, MCP tools, the shell — sees the same decision.
         """
@@ -242,8 +242,8 @@ class CapabilityCatalog:
 
         Unfiltered on purpose: the editor needs the full name list to write
         glob patterns against. :meth:`allowed_tools` is the effective set,
-        ``enabled`` says whether the global switch keeps it, and
-        ``preset_allowed`` says whether the active preset's whitelist does.
+        `enabled` says whether the global switch keeps it, and
+        `preset_allowed` says whether the active preset's whitelist does.
         """
         context = ToolBuildContext(
             settings=self.settings,
@@ -284,9 +284,9 @@ class CapabilityCatalog:
             "name": name,
             "description": description,
             "source": source,
-            # Switched off for every conversation (``settings.disabled_tools``).
+            # Switched off for every conversation (`settings.disabled_tools`).
             "enabled": not tool_disabled(self.settings, name),
-            # The active preset's ``tools`` whitelist does not admit it.
+            # The active preset's `tools` whitelist does not admit it.
             "preset_allowed": agent.tool_allowed(name) if agent is not None else True,
             "preset_pinned": bool(agent is not None and agent.tools is not None),
             # The current access mode alone would refuse it.
@@ -439,8 +439,7 @@ def _mcp_tools(source: MCPSource) -> list[ToolData]:
 
 def _mcp_runner(client: MCPClient, tool_name: str):
     async def invoke(data: dict[str, Any]) -> Any:
-        # 1.4 lets an MCP tool answer with content blocks; pass them through
-        # instead of claiming a string the caller would have to un-wrap.
+        # Core 1.4 MCP tools may answer with content blocks; pass them through.
         return await client.simple_call(tool_name, data)
 
     return invoke
@@ -459,7 +458,7 @@ def disabled_tools(settings: AppSettings) -> list[str]:
 def tool_disabled(settings: AppSettings, name: str) -> bool:
     """Is this tool switched off for every conversation?
 
-    Globs are accepted (``mcp_*``) because the catalog is derived from plugins
+    Globs are accepted (`mcp_*`) because the catalog is derived from plugins
     and an MCP server can hand back dozens of tools with a common prefix.
     """
     return any(fnmatch.fnmatchcase(name, pattern) for pattern in disabled_tools(settings))

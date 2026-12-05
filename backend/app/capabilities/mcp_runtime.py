@@ -1,8 +1,8 @@
 """MCP server registry and connection lifecycle.
 
-MCP tools are registered into the process-wide ``ToolsManager`` by
-``ClientManager``. Every session then clones that registry (see
-``skills.build_skill_tools``), so a connected server's tools reach each new
+MCP tools are registered into the process-wide `ToolsManager` by
+`ClientManager`. Every session then clones that registry (see
+`skills.build_skill_tools`), so a connected server's tools reach each new
 session's tool pool without per-session reconnection.
 """
 
@@ -40,7 +40,7 @@ class MCPRegistry(BaseModel):
 
 
 class MCPRuntime:
-    """Owns the single ``ClientManager`` used by this process."""
+    """Owns the single `ClientManager` used by this process."""
 
     def __init__(self) -> None:
         self._manager: ClientManager = ClientManager()
@@ -49,7 +49,7 @@ class MCPRuntime:
 
     @property
     def manager(self) -> ClientManager:
-        """The single ``ClientManager`` shared by every session."""
+        """The single `ClientManager` shared by every session."""
         return self._manager
 
     async def load(self) -> list[MCPServer]:

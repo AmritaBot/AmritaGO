@@ -49,7 +49,7 @@ class RunningTool:
 
 
 class ToolGate:
-    """In-flight tool calls, keyed by the provider's ``tool_call`` id."""
+    """In-flight tool calls, keyed by the provider's `tool_call` id."""
 
     def __init__(self) -> None:
         self._running: dict[str, RunningTool] = {}

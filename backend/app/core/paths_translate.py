@@ -1,6 +1,6 @@
 """Path translation between Windows and the POSIX shells that can run here.
 
-``C:\\Users\\me`` is ``/c/Users/me`` for Git Bash and ``/mnt/c/Users/me`` for
+`C:\\Users\\me` is `/c/Users/me` for Git Bash and `/mnt/c/Users/me` for
 WSL; a POSIX host needs no translation. The caller knows which flavour it
 started, so the style is passed in rather than guessed here.
 """
@@ -33,7 +33,7 @@ def bash_path(path: Path | str, style: str = "wsl") -> str:
     raw = str(path)
     if os.name != "nt":
         return raw
-    # ``\\wsl$`` and already-posix paths pass through untouched.
+    # `\\wsl$` and already-posix paths pass through untouched.
     if raw.startswith("/"):
         return raw
     return _translate(os.path.abspath(raw), style)
@@ -58,10 +58,10 @@ def shell_path(kind: str, path: Path | str, style: str = "wsl") -> str:
 def bash_style_for(flavour: str, executable_path: str = "") -> str:
     """Which mapping a session should use, from its flavour and binary.
 
-    ``wsl`` is authoritative when the flavour says so; otherwise the executable
-    path decides, because a user who pastes ``C:\\Program Files\\Git\\bin\\bash.exe``
+    `wsl` is authoritative when the flavour says so; otherwise the executable
+    path decides, because a user who pastes `C:\\Program Files\\Git\\bin\\bash.exe`
     into 「可执行文件」 has told us which bash they mean even if the flavour field
-    still says ``auto``.
+    still says `auto`.
     """
     if flavour == "wsl":
         return "wsl"

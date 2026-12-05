@@ -1,4 +1,4 @@
-"""App settings (``settings.json``) plus the legacy preset migration."""
+"""App settings (`settings.json`) plus the legacy preset migration."""
 
 from __future__ import annotations
 
@@ -16,65 +16,65 @@ from app.core.storage import read_json, read_json_sync, write_json
 
 
 class AppSettings(BaseModel):
-    """User-facing knobs persisted in ``data/settings.json``."""
+    """User-facing knobs persisted in `data/settings.json`."""
 
     active_model: str | None = None
-    """``provider_id::model_id``; the run-time preset is built from it."""
+    """`provider_id::model_id`; the run-time preset is built from it."""
     active_agent: str | None = None
-    """Agent preset name (``agents/<name>.md``). ``None`` -> built-in standard."""
+    """Agent preset name (`agents/<name>.md`). `None` -> built-in standard."""
     active_workflow: str | None = None
     """Registered workflow to run when the active agent does not pin one."""
     active_workspace: str | None = None
-    """Workspace the UI is currently pointed at; ``None`` -> the project root."""
+    """Workspace the UI is currently pointed at; `None` -> the project root."""
     enabled_skills: list[str] | None = None
     # faskill: how a skill's scripts are run and how the catalogue is cached.
     skill_script_timeout: int = 30
     skill_cache_size: int = 100
     skill_plugin_manifest: str = ".claude-plugin/plugin.json"
-    """``None`` -> every discovered skill is enabled. ``[]`` -> none."""
+    """`None` -> every discovered skill is enabled. `[]` -> none."""
     enabled_mcp: list[str] = Field(default_factory=list)
-    """MCP server names (keys of ``mcp.json``) that should be connected."""
+    """MCP server names (keys of `mcp.json`) that should be connected."""
     disabled_tools: list[str] = Field(default_factory=list)
     """Tool name globs removed from every run's pool; a filter on the per-run copy."""
     enabled_plugins: list[str] | None = None
     """Authoritative plugin enable list.
 
-    ``None`` means "not initialized yet": bundled plugins start enabled, later
+    `None` means "not initialized yet": bundled plugins start enabled, later
     arrivals start disabled.
     """
     disabled_plugins: list[str] = Field(default_factory=list)
-    """Legacy inverted form, migrated into ``enabled_plugins`` at startup."""
+    """Legacy inverted form, migrated into `enabled_plugins` at startup."""
     debug: bool = False
     """Developer mode: reload plugins to prove they are side-effect free."""
     tool_limit_policy: Literal["graceful", "ask"] = "graceful"
-    """Budget policy: ``graceful`` winds down, ``ask`` parks and offers extend / graceful / abort."""
+    """Budget policy: `graceful` winds down, `ask` parks and offers extend / graceful / abort."""
     tool_limit_extension: int = Field(default=5, ge=1)
     """LLM requests appended to the same turn on each "继续迭代" answer."""
     tool_limit_refusal_rounds: int = Field(default=5, ge=1)
-    """Wind-down LLM requests after the budget is spent, applied to ``agent_tool_refusal_rounds``."""
+    """Wind-down LLM requests after the budget is spent, applied to `agent_tool_refusal_rounds`."""
     tool_limit_timeout: float = Field(default=300.0, ge=1)
     """How long the parked run waits for an answer before winding down."""
     tool_timeout: float = Field(default=600.0, ge=-1)
     """Wall-clock limit for one tool call, in seconds.
 
-    ``-1`` (or ``0``) disables it: the call runs until it returns, fails, or the
+    `-1` (or `0`) disables it: the call runs until it returns, fails, or the
     user cancels it. This is the outer bound: a tool that enforces a shorter
-    limit of its own (the shell plugin's ``timeout`` argument) still returns
+    limit of its own (the shell plugin's `timeout` argument) still returns
     first. Time spent parked on a confirmation prompt does **not** count — the
     clock is restarted when the user answers, because approval has no deadline.
     """
     context_message_limit: int = Field(default=200, ge=-1)
     """How many messages the model context may hold, counted, not tokenized.
 
-    Applied to AmritaCore's ``llm.memory_length_limit`` on each run's config
+    Applied to AmritaCore's `llm.memory_length_limit` on each run's config
     copy, so the history is measured against this number before every request:
-    ``compact`` folds the oldest prefix once the history reaches it, ``slide``
-    trims down to it. ``-1`` (or ``0``) removes the ceiling and leaves only the
+    `compact` folds the oldest prefix once the history reaches it, `slide`
+    trims down to it. `-1` (or `0`) removes the ceiling and leaves only the
     token trigger, which needs the provider to report usage — a gateway that
     reports none then never manages history at all.
     """
     legacy_presets_imported: bool = False
-    """``presets/*.json`` imported once; set to ``false`` to re-run the import."""
+    """`presets/*.json` imported once; set to `false` to re-run the import."""
     request_retry_enabled: bool = True
     """Retry a model request that failed on the provider's side.
 
@@ -84,14 +84,14 @@ class AppSettings(BaseModel):
     retryable (auth errors and context overflow never are).
     """
     request_retry_max: int = Field(default=2, ge=0)
-    """Retries per turn after the first failure; ``0`` is the same as disabled.
+    """Retries per turn after the first failure; `0` is the same as disabled.
 
     A retry resumes from the crashed model request with the tool rounds the turn
     already completed still in its context, so nothing already executed runs a
     second time.
     """
     updated_at: float = Field(default_factory=time.time)
-    """Last write time, refreshed by ``save_settings``."""
+    """Last write time, refreshed by `save_settings`."""
 
 
 _DEFAULT = AppSettings()
@@ -119,7 +119,7 @@ async def save_settings(settings: AppSettings) -> AppSettings:
 def preset_path(name: str) -> Path:
     """Resolve a legacy preset file.
 
-    Presets were replaced by providers, but a ``~/.amrita/presets/*.json`` left
+    Presets were replaced by providers, but a `~/.amrita/presets/*.json` left
     behind by an older install is still readable: refusing to start because a
     stale file exists would be hostile, and quietly deleting it would lose a
     key. :func:`migrate_legacy_presets` imports them once.
@@ -173,9 +173,9 @@ def _provider_id_for(base_url: str, name: str) -> str:
 
 
 async def migrate_legacy_presets() -> int:
-    """Import ``presets/*.json`` into the provider store, once.
+    """Import `presets/*.json` into the provider store, once.
 
-    Presets grouped by ``(base_url, protocol)`` become a single provider with
+    Presets grouped by `(base_url, protocol)` become a single provider with
     one model each — that is the shape the user actually had. The legacy files
     are left alone: a failed migration must remain re-runnable, and the files
     themselves are the only remaining copy of a key if this ever goes wrong.

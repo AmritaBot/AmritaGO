@@ -1,8 +1,8 @@
 """The session to-do list.
 
-Stored per session in ``~/.amrita/sessions/<id>/todos.json``. ``todo_write``
-replaces the whole list, ``todo_update`` patches it, and every change is pushed
-as a ``todos`` event so the panel updates without polling. These tools touch
+Stored per session in `~/.amrita/sessions/<id>/todos.json`. `todo_write`
+replaces the whole list, `todo_update` patches it, and every change is pushed
+as a `todos` event so the panel updates without polling. These tools touch
 session state only, so read-only presets keep them.
 """
 

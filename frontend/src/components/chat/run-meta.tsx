@@ -73,9 +73,9 @@ function Chip({
 /**
  * Share of the prompt that came from cache.
  *
- * The denominator is ``cache_hit + prompt_tokens``: ``prompt_tokens`` is the
- * *total* prompt size, of which ``cache_hit`` was served from cache. Dividing by
- * ``prompt_tokens`` alone would understate the rate and, worse, change meaning
+ * The denominator is `cache_hit + prompt_tokens`: `prompt_tokens` is the
+ * *total* prompt size, of which `cache_hit` was served from cache. Dividing by
+ * `prompt_tokens` alone would understate the rate and, worse, change meaning
  * between providers that count cached tokens inside the prompt and ones that
  * add them on top.
  */

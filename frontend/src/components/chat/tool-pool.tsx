@@ -1,7 +1,7 @@
 /**
  * The tool pool, grouped by where each tool comes from.
  *
- * Every conversation gets a fresh ``MultiToolsManager`` composed on the server
+ * Every conversation gets a fresh `MultiToolsManager` composed on the server
  * from the active plugin snapshot, so "disable a tool" is a filter applied to
  * that copy — nothing global is mutated. The tree shows the full catalog (so
  * an agent preset's whitelist can be written against it) and marks each tool
@@ -45,7 +45,7 @@ const GROUP_ICONS: Record<string, typeof WrenchIcon> = {
 
 function groupIcon(group: ToolGroup) {
   if (group.kind === "mcp") return PlugIcon;
-  // ``id`` is ``plugin:<tool source>``; ``label`` is the human translation.
+  // `id` is `plugin:<tool source>`; `label` is the human translation.
   const source = group.id.replace(/^plugin:/, "");
   return GROUP_ICONS[source] ?? BoxesIcon;
 }
@@ -99,7 +99,7 @@ export function ToolPool({
   /**
    * Persist a new disabled-tool set.
    *
-   * The value on disk may be globs (``pwsh_*``) from a hand-edited settings
+   * The value on disk may be globs (`pwsh_*`) from a hand-edited settings
    * file; the first toggle through this UI expands them into explicit names,
    * because "everything under this glob except one tool" has no glob spelling.
    * The result is always the same effective set the user is looking at.

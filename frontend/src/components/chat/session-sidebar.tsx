@@ -243,7 +243,7 @@ function SessionRow({
 }
 
 interface WorkspaceGroup {
-  /** Absolute path; ``""`` when the registry is empty. */
+  /** Absolute path; `""` when the registry is empty. */
   path: string;
   name: string;
   sessions: SessionMeta[];
@@ -344,8 +344,7 @@ export function SessionSidebar({
   const [collapsed, setCollapsed] = useState<string[]>([]);
   // Multi-select mode: rows grow checkboxes only while this is on.
   const [selecting, setSelecting] = useState(false);
-  // Live and archived selections are mutually exclusive, so the bulk bar
-  // never offers "archive" and "delete" at the same time.
+  // Live and archived selections are mutually exclusive, so the bulk bar offers one action.
   const [selected, setSelected] = useState<{
     live: string[];
     archived: string[];
@@ -394,7 +393,7 @@ export function SessionSidebar({
     });
   };
 
-  /** ``true`` = every member ticked, ``"some"`` = at least one, ``false`` = none. */
+  /** `true` = every member ticked, `"some"` = at least one, `false` = none. */
   const groupState = (members: SessionMeta[], ticked: string[]) => {
     if (members.length === 0) return false as const;
     const count = members.filter((session) =>

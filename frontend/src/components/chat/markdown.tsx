@@ -9,7 +9,7 @@
  *    of collapsing into a paragraph.
  * 2. **Throttled re-parsing.** The parent already coalesces deltas; Mermaid and
  *    KaTeX are the expensive parts, and they only re-run once the source
- *    settles (see ``MermaidBlock``).
+ *    settles (see `MermaidBlock`).
  */
 
 import {
@@ -55,7 +55,7 @@ function MermaidCode({ code }: { code: string }) {
   );
 }
 
-/** A fenced block with its own toolbar; ``pre`` is skipped (see ``code``). */
+/** A fenced block with its own toolbar; `pre` is skipped (see `code`). */
 function FencedCode({
   className,
   children,
@@ -106,7 +106,7 @@ const components: Components = {
  * Replace strings inside a rendered element with a masked version.
  *
  * Elements are left alone: each one that can hold text has its own entry in
- * ``maskedComponents``, so the recursion happens through the component map
+ * `maskedComponents`, so the recursion happens through the component map
  * rather than by cloning nodes here.
  */
 function maskChildren(children: ReactNode): ReactNode {

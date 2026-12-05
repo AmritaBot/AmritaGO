@@ -1,7 +1,7 @@
 """Workspace registry.
 
 A workspace is a directory the user can point the agent at. The list lives in
-``workspaces.json`` so the switcher only offers directories the user chose and
+`workspaces.json` so the switcher only offers directories the user chose and
 the backend can validate any client-supplied path.
 """
 
@@ -30,8 +30,8 @@ def _forbidden(path: Path) -> bool:
 def resolve_workspace(raw: str | None) -> Path:
     """The directory tools work in: the configured one, else the project root.
 
-    Deliberately not ``Path.cwd()``: the server usually starts inside
-    ``backend/``, so cwd would silently become "the workspace".
+    Deliberately not `Path.cwd()`: the server usually starts inside
+    `backend/`, so cwd would silently become "the workspace".
     """
     if raw:
         candidate = Path(raw).expanduser()

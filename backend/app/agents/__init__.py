@@ -1,8 +1,8 @@
 """Agent presets: one Markdown file per agent mode.
 
-The front matter holds ``name/description/icon/tools/access/workflow/memory/
-template``; everything after it is the prompt body, and the body *is* the
-system prompt. A body line starting with ``\\---`` becomes a literal ``---``.
+The front matter holds `name/description/icon/tools/access/workflow/memory/
+template`; everything after it is the prompt body, and the body *is* the
+system prompt. A body line starting with `\\---` becomes a literal `---`.
 """
 
 from __future__ import annotations
@@ -48,20 +48,17 @@ class AgentPreset:
     title: str
     description: str = ""
     icon: str = "bot"
-    # Glob patterns matched against tool names. ``None`` = allow every tool.
+    # Glob patterns matched against tool names. `None` = allow every tool.
     tools: list[str] | None = None
-    # Access modes this preset may use; ``None`` allows every mode.
+    # Access modes this preset may use; `None` allows every mode.
     access: list[str] | None = None
-    # Registered workflow to run; ``None`` follows the global switch.
+    # Registered workflow to run; `None` follows the global switch.
     workflow: str | None = None
-    # ``"session"`` mounts an app-owned scratch directory for plans and notes.
+    # `"session"` mounts an app-owned scratch directory for plans and notes.
     memory: str | None = None
-    # ``None`` -> use AmritaCore's default Jinja2 template.
+    # `None` -> use AmritaCore's default Jinja2 template.
     template: str | None = None
-    # Whether this mode may ask the provider for its reasoning channel.
-    # ``None`` follows the model's own setting; ``False`` overrides it off,
-    # because a model that only "sometimes" supports thinking should not be
-    # trusted to decide for the whole mode.
+    # `None` follows the model's own thinking setting; `False` forces it off.
     thinking: bool | None = None
     prompt: str = ""
     path: Path | None = None
@@ -69,13 +66,13 @@ class AgentPreset:
     extra: dict[str, Any] = field(default_factory=dict)
 
     def tool_allowed(self, tool_name: str) -> bool:
-        """``None`` tools means "everything"; an empty list means "nothing"."""
+        """`None` tools means "everything"; an empty list means "nothing"."""
         if self.tools is None:
             return True
         return any(fnmatch.fnmatchcase(tool_name, pattern) for pattern in self.tools)
 
     def access_allowed(self, mode: str) -> bool:
-        """``None`` allows every mode; a list restricts to what it names."""
+        """`None` allows every mode; a list restricts to what it names."""
         if self.access is None:
             return True
         return mode in self.access
@@ -116,11 +113,11 @@ def _unescape_body(body: str) -> str:
 
 
 def _split_frontmatter(text: str) -> tuple[str, str]:
-    """Split into ``(yaml_text, body)``.
+    """Split into `(yaml_text, body)`.
 
     A file without front matter is treated as "prompt only" — useful for a
     quick local mode. Everything else must be well-formed, because a silently
-    ignored ``tools:`` list is worse than a loud error.
+    ignored `tools:` list is worse than a loud error.
     """
     stripped = text.lstrip("\ufeff")
     lines = stripped.splitlines()
@@ -196,12 +193,10 @@ def parse_preset(path: Path, scope: str = "user") -> AgentPreset:
 
     thinking = meta.get("thinking")
     if thinking is None and "enable_thinking" in meta:
-        # The old key was parsed and then ignored; honour it now instead of
-        # silently keeping a file that asks for something we no longer read.
+        # Honour the old key instead of silently ignoring it.
         thinking = meta.get("enable_thinking")
     if thinking is not None and not isinstance(thinking, bool):
-        # YAML turns ``yes``/``on`` into a bool already; a string here is a
-        # typo such as ``thinking: maybe``, and guessing would hide it.
+        # YAML already turns `yes`/`on` into a bool; a string is a typo.
         raise AgentPresetError("`thinking` must be true or false")
 
     template = meta.get("template")
@@ -248,7 +243,7 @@ def parse_preset(path: Path, scope: str = "user") -> AgentPreset:
 
 
 def unknown_tool_patterns(preset: AgentPreset, available: Iterable[str]) -> list[str]:
-    """Preset ``tools:`` entries that match nothing in the current tool pool.
+    """Preset `tools:` entries that match nothing in the current tool pool.
 
     The pool is the **mixed** one — plugin tools and MCP tools together — because
     a preset does not care where a tool comes from: it names tools, and a name

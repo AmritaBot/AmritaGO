@@ -1,9 +1,9 @@
-"""Skill discovery and tool-pool injection, backed by ``faskill``.
+"""Skill discovery and tool-pool injection, backed by `faskill`.
 
-``faskill`` owns the SKILL.md format (front matter, ``$ARGUMENTS``, script
-metadata, caching). This module only adapts its ``SkillContext``: discover
+`faskill` owns the SKILL.md format (front matter, `$ARGUMENTS`, script
+metadata, caching). This module only adapts its `SkillContext`: discover
 workspace-then-user skills, expose one tool per enabled skill under the skill's
-own name, emit ``skill_call`` stream metadata, and build the skill section of
+own name, emit `skill_call` stream metadata, and build the skill section of
 the system prompt.
 """
 
@@ -156,7 +156,7 @@ async def discover_skills() -> list[SkillInfo]:
 
 
 def skill_enabled(name: str, enabled: list[str] | None) -> bool:
-    """``None`` means "all enabled"; an empty list means "none enabled"."""
+    """`None` means "all enabled"; an empty list means "none enabled"."""
     if enabled is None:
         return True
     return name in enabled
@@ -216,8 +216,8 @@ def _make_handler(info: SkillInfo):
 def core_tool_data() -> list[ToolData]:
     """Snapshot of AmritaCore's registered tools.
 
-    ``get_tools`` runs each tool's ``enable_if`` predicate, which reads the
-    global config; before ``minimal_init`` that raises, so fall back to the raw
+    `get_tools` runs each tool's `enable_if` predicate, which reads the
+    global config; before `minimal_init` that raises, so fall back to the raw
     registry in that case.
 
     The schemas are passed through untouched. What a tool *means* is the

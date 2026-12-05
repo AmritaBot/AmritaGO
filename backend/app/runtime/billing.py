@@ -2,7 +2,7 @@
 
 Turns AmritaCore's per-request :class:`BillingRecord` ledger into what the UI
 shows: tokens, durations, tokens per second, cache counters and, when the
-preset carries a price, money. Records are appended per turn to ``usage.jsonl``
+preset carries a price, money. Records are appended per turn to `usage.jsonl`
 and folded into the session meta so a reload needs no replay.
 """
 

@@ -1,7 +1,7 @@
 """Application settings and filesystem layout.
 
-``~/.amrita`` holds user-global state (settings, providers, plugins, agents,
-workspaces, sessions); ``<workspace>/.amrita`` holds project skills and agent
+`~/.amrita` holds user-global state (settings, providers, plugins, agents,
+workspaces, sessions); `<workspace>/.amrita` holds project skills and agent
 presets. Credentials stay in the data directory because they carry API keys.
 """
 
@@ -16,7 +16,7 @@ def _probe_project_root(start: Path) -> Path:
     """The nearest ancestor that looks like this checkout, else the cwd.
 
     Counting parent directories only holds for a source tree; an installed
-    wheel sits in ``site-packages``, where no checkout exists above it and the
+    wheel sits in `site-packages`, where no checkout exists above it and the
     process cwd is the only sensible default workspace.
     """
     for candidate in (start, *start.parents):
@@ -30,15 +30,15 @@ def _probe_project_root(start: Path) -> Path:
 # Repository root of a source checkout; the process cwd when installed.
 PROJECT_ROOT = _probe_project_root(Path(__file__).resolve().parent)
 
-# Package directory (``…/app``); bundled assets sit next to the code.
+# Package directory (`…/app`); bundled assets sit next to the code.
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 
-# SPA bundle shipped inside the wheel by ``backend/hatch_build.py``.
+# SPA bundle shipped inside the wheel by `backend/hatch_build.py`.
 BUNDLED_FRONTEND = PACKAGE_ROOT / "_frontend"
 
 
 def _env_path(name: str, default: Path) -> Path:
-    """Resolve a directory from an env var, or fall back to ``default``."""
+    """Resolve a directory from an env var, or fall back to `default`."""
     raw = os.environ.get(name)
     return Path(raw).expanduser().resolve() if raw else default
 
@@ -48,7 +48,7 @@ def _home_data_dir() -> Path:
 
 
 def _workspace_dir() -> Path:
-    """Workspace-local ``.amrita`` (project skills, project overrides)."""
+    """Workspace-local `.amrita` (project skills, project overrides)."""
     return _env_path("AMRITA_GO_WORKSPACE", PROJECT_ROOT / ".amrita")
 
 

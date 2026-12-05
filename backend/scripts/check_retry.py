@@ -1,6 +1,6 @@
 """Self-check for retrying a failed model request and saving a failed turn.
 
-Run: ``uv run --no-sync python scripts/check_retry.py``
+Run: `uv run --no-sync python scripts/check_retry.py`
 
 Covers the judgement chain, the retry middleware, and the failure path
 (finished tool rounds kept, half-written answer dropped, turn kept with its error).
@@ -30,8 +30,8 @@ from app.runtime.sessions import load_context
 def _wrapped(inner: BaseException) -> FallbackFailed:
     """The shape the gateway raises: the provider error as implicit context.
 
-    Raised inside the handler so Python sets ``__context__`` the way it does
-    when ``ctx.fail`` runs while the adapter error is still being handled.
+    Raised inside the handler so Python sets `__context__` the way it does
+    when `ctx.fail` runs while the adapter error is still being handled.
     """
     try:
         try:

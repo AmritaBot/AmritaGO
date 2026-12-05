@@ -29,14 +29,14 @@ import { Label } from "@/components/ui/label";
 import { api, type AppSettings } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
-/** ``String(x ?? d)`` would turn a missing field into the literal "undefined". */
+/** `String(x ?? d)` would turn a missing field into the literal "undefined". */
 function text(value: number | null | undefined, fallback: number): string {
   return value === null || value === undefined
     ? String(fallback)
     : String(value);
 }
 
-/** ``Number("")`` is 0, which would silently mean "no limit"; refuse it instead. */
+/** `Number("")` is 0, which would silently mean "no limit"; refuse it instead. */
 function parseAll(values: string[]): number[] | null {
   const parsed = values.map((value) =>
     value.trim() === "" ? Number.NaN : Number(value),

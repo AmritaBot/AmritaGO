@@ -258,8 +258,7 @@ export default function App() {
     const current = sessions.find((session) => session.id === activeId);
     const target =
       workspace ?? current?.workspace ?? activeWorkspace ?? undefined;
-    // Already in an empty session for this workspace: reuse it instead of
-    // stacking another. A null workspace means the default one.
+    // Reuse an empty session for this workspace; a null workspace means the default one.
     const defaultPath = activeWorkspace ?? workspaces[0]?.path ?? null;
     const where = (path: string | null | undefined) => path ?? defaultPath;
     const reusable = sessions.find(
@@ -399,8 +398,7 @@ export default function App() {
     try {
       const created = await api.branchSession(activeId, {
         entry_id: message.id,
-        // A bubble drawn during the run may still carry a client-side id; the
-        // role and text let the server find the entry it became.
+        // A bubble drawn during the run may carry a client-side id; role and text locate it.
         entry_role: message.role,
         entry_content: message.content,
       });
@@ -579,8 +577,7 @@ export default function App() {
               setActiveAgent(name);
             }}
             onSelectModel={async (key) => {
-              // Per session: the model belongs to this conversation, so
-              // switching it here must not re-point every other one.
+              // The model belongs to this conversation; switching it must not re-point others.
               await configureSession({ model: key });
             }}
             onModelsChanged={() => {

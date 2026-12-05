@@ -3,7 +3,7 @@
 The last user message is always the user's to change. Rewriting it ends
 the running turn, rolls the model context back to just before that prompt,
 drops everything after it from the transcript, and announces the change as a
-``message_modify`` event; the client then sends the edited text as an ordinary
+`message_modify` event; the client then sends the edited text as an ordinary
 turn.
 
 A pending injected prompt is dropped at the same time: it was queued behind the
@@ -37,7 +37,7 @@ from app.runtime.tool_gate import TOOLS
 
 
 class MessageEditError(RuntimeError):
-    """The prompt cannot be rewritten; ``status`` is the HTTP status to use."""
+    """The prompt cannot be rewritten; `status` is the HTTP status to use."""
 
     def __init__(self, message: str, *, status: int = 409) -> None:
         super().__init__(message)
@@ -84,7 +84,7 @@ def _matches(message: Any, prompt: str) -> bool:
     """Does this context message hold the prompt being edited?
 
     The stored content is the prompt plus whatever the attachments appended
-    (``[attached file: ...]`` markers), so a prefix match is the honest test.
+    (`[attached file: ...]` markers), so a prefix match is the honest test.
     An image-only prompt has no text at all; both sides are then empty.
     """
     if getattr(message, "role", None) != "user":
@@ -99,7 +99,7 @@ def _matches(message: Any, prompt: str) -> bool:
 def _anchor_index(messages: list[Any], start: int | None, prompt: str) -> int | None:
     """The recorded position of the prompt, if it still holds.
 
-    ``context_start`` is written when the turn begins, so it is exact until a
+    `context_start` is written when the turn begins, so it is exact until a
     compaction shifts the list. Verifying the message before trusting the
     index keeps a folded context from being cut at the wrong place.
     """
@@ -109,12 +109,12 @@ def _anchor_index(messages: list[Any], start: int | None, prompt: str) -> int | 
 
 
 def _trim_index(messages: list[Any], prompt: str) -> int | None:
-    """Where the prompt starts in the model context, or ``None``.
+    """Where the prompt starts in the model context, or `None`.
 
     Matching on content rather than position because the context also holds
     tool traffic the transcript never showed, so the two lists do not line up.
 
-    ``None`` means "cannot tell". The caller must then leave the context
+    `None` means "cannot tell". The caller must then leave the context
     alone: cutting at the last user message instead would delete whatever
     happens to sit there — a compaction summary, an injected prompt — which
     is worse than leaving one stale prompt behind.
@@ -173,7 +173,7 @@ async def rewrite_last_prompt(
 ) -> EditOutcome:
     """Roll the session back to before its last prompt.
 
-    ``expected`` is the text the client believes it is editing. A mismatch means
+    `expected` is the text the client believes it is editing. A mismatch means
     the client is looking at a stale transcript — most likely a turn finished in
     another tab — so the edit is refused rather than applied to the wrong
     message.
@@ -185,8 +185,7 @@ async def rewrite_last_prompt(
     if meta is None:
         raise MessageEditError("会话不存在", status=404)
 
-    # Re-point the session before the turn runs, so the resent prompt and the
-    # composer chip agree on what answered it.
+    # Re-point the session before the turn so the resent prompt and the chip agree.
     if model is not None:
         if await resolve_preset(model) is None:
             raise MessageEditError("这个模型不可用，请重新选择", status=400)
@@ -215,8 +214,7 @@ async def rewrite_last_prompt(
         cut = _trim_index(memory.messages, target.content)
     removed_messages = 0
     if cut is None:
-        # Folded or cleared context: keep the rollback so the user can retype,
-        # but do not guess where the prompt was.
+        # Folded or cleared context: keep the rollback for retyping, but do not guess the index.
         logger.warning(f"Session {session_id}: no context message matched the edited prompt")
     else:
         removed_messages = len(memory.messages) - cut

@@ -1,20 +1,20 @@
 """Tool-budget policy on top of AmritaCore's ReAct strategy.
 
-``graceful`` is AmritaCore's behaviour: wind down and answer, with
-``tool_limit_refusal_rounds`` requests to do it. ``ask`` parks the run and lets
-the browser decide — ``continue`` appends requests *inside this turn*, ``优雅收尾``
-winds it down, ``直接中断`` drops it. ``abort`` works by not marking the budget
+`graceful` is AmritaCore's behaviour: wind down and answer, with
+`tool_limit_refusal_rounds` requests to do it. `ask` parks the run and lets
+the browser decide — `continue` appends requests *inside this turn*, `优雅收尾`
+winds it down, `直接中断` drops it. `abort` works by not marking the budget
 exhausted, so the loop's guards break out immediately.
 
 A *round* here is one user message; the budget counts **LLM requests** inside it,
 i.e. one per tool-calling turn the model takes. The budget belongs to the run's
-config copy, so a grant is just a larger ``agent_tool_call_limit``: no new turn,
+config copy, so a grant is just a larger `agent_tool_call_limit`: no new turn,
 no new channel, no framework-level cap.
 
 The same strategy also owns *single* tool execution (:meth:`call_tool`), because
 that is the only place both the cancel button and the global timeout can be
 enforced without touching AmritaCore: a call is announced, raced against the
-user's cancel, and bounded by ``tool_timeout``.
+user's cancel, and bounded by `tool_timeout`.
 """
 
 from __future__ import annotations
@@ -37,10 +37,10 @@ from app.runtime.tool_gate import CANCELLED_PREFIX, TIMEOUT_PREFIX, TOOLS
 
 
 class _ToolEventMetadata(MessageMetadataPayloadSystem, total=False):
-    """A ``function_call`` event with the payload Core leaves out.
+    """A `function_call` event with the payload Core leaves out.
 
-    ``MessageMetadataPayloadSystem`` declares only ``type``/``message``/
-    ``extra_type``; the fields below are what this app adds so the UI can show
+    `MessageMetadataPayloadSystem` declares only `type`/`message`/
+    `extra_type`; the fields below are what this app adds so the UI can show
     arguments and results. Naming them keeps the dict literal checkable instead
     of casting an untyped literal past pyright.
     """
@@ -52,7 +52,7 @@ class _ToolEventMetadata(MessageMetadataPayloadSystem, total=False):
     result: str
 
 
-# Fallback when ``settings.json`` cannot be read; matches the field default.
+# Fallback when `settings.json` cannot be read; matches the field default.
 DEFAULT_TOOL_TIMEOUT = 600.0
 
 # Bound recorded tool arguments and results to avoid duplicating large payloads in the transcript.
@@ -95,15 +95,15 @@ ABORT_NOTICE = (
 def for_run(config: AmritaConfig | None = None) -> AmritaConfig:
     """A per-run config copy, so a budget change stays inside one session.
 
-    ``ChatObject`` falls back to the process-wide config; passing a copy keeps
-    ``function_config.agent_tool_call_limit`` private to the run that changed it.
+    `ChatObject` falls back to the process-wide config; passing a copy keeps
+    `function_config.agent_tool_call_limit` private to the run that changed it.
 
     The refusal-request budget and the context message ceiling are folded in
     here as well, because both are *user* settings (设置 -> 行为) — AmritaCore
     reads them off the config, and the app-level knobs would otherwise be
-    ignored. ``context_message_limit`` lands on ``llm.memory_length_limit``,
+    ignored. `context_message_limit` lands on `llm.memory_length_limit`,
     which is the count trigger for history management; a non-positive value
-    means "no ceiling" and is spelled ``0`` for Core.
+    means "no ceiling" and is spelled `0` for Core.
     """
 
     from app.core.settings import load_settings_sync
@@ -121,7 +121,7 @@ def for_run(config: AmritaConfig | None = None) -> AmritaConfig:
 async def _abandon(task: asyncio.Task[Any]) -> None:
     """Stop a call whose result is no longer wanted, and wait for it to unwind.
 
-    ``asyncio.wait`` rather than ``await task``: the task's own cancellation is
+    `asyncio.wait` rather than `await task`: the task's own cancellation is
     an outcome to wait for, not a cancellation of *this* coroutine.
     """
     task.cancel()
@@ -129,17 +129,17 @@ async def _abandon(task: asyncio.Task[Any]) -> None:
 
 
 class LimitAwareStrategy(ReActAgentStrategy):
-    """``ReActAgentStrategy`` that can buy more LLM requests before ending a turn.
+    """`ReActAgentStrategy` that can buy more LLM requests before ending a turn.
 
     The loop guards call :meth:`on_limited` once the request budget is spent and
     then read :attr:`budget_exhausted` to decide whether to keep looping. That
     one flag carries two questions — "may the loop continue?" and "should tools
     be refused?" — and a grant answers them differently, so they are split
-    here: the guards see True (keep looping) while ``_budget_exhausted`` stays
+    here: the guards see True (keep looping) while `_budget_exhausted` stays
     False, so the tool gate keeps executing calls.
     """
 
-    # ``called_count`` we last asked at; both guards may ask for one request.
+    # `called_count` we last asked at; both guards may ask for one request.
     _asked_at: int = -1
     # A grant is outstanding, so the guards must keep looping.
     _granted: bool = False
@@ -187,20 +187,20 @@ class LimitAwareStrategy(ReActAgentStrategy):
             await self._abort()
             return
 
-        # ``graceful``: AmritaCore's own wind-down.
+        # `graceful`: AmritaCore's own wind-down.
         await super().on_limited()
 
     async def single_execute(self) -> bool:
         """One strategy round, cut short when the user asked to stop.
 
         A graceful stop parks the interpreter at a declared suspend point and
-        then sets ``stop_requested``. This is the first thing that runs after
-        the interpreter is released, so returning ``False`` here is what turns
-        "parked" into "ended": the legacy loop leaves its ``WHILE`` and the step
-        loop marks the step finished, and both reach ``AGENT_POST_PROCESS`` —
+        then sets `stop_requested`. This is the first thing that runs after
+        the interpreter is released, so returning `False` here is what turns
+        "parked" into "ended": the legacy loop leaves its `WHILE` and the step
+        loop marks the step finished, and both reach `AGENT_POST_PROCESS` —
         which is what commits the context.
 
-        ``_suggested_stop`` is set as well because the step loop's conditions
+        `_suggested_stop` is set as well because the step loop's conditions
         read it, not this method's return value.
         """
         channel = self._channel()
@@ -213,7 +213,7 @@ class LimitAwareStrategy(ReActAgentStrategy):
         """End the turn where it stands, keeping what the model produced.
 
         The stored response is **empty** on purpose. It exists only to stop
-        ``LLM_COMPLETION`` from asking the model one more time; it is not
+        `LLM_COMPLETION` from asking the model one more time; it is not
         something the model said. Writing a "已停止" sentence here would put a
         fake assistant reply between the user's two messages, and the next turn
         would read it as its own previous answer — which is exactly what makes a
@@ -229,8 +229,7 @@ class LimitAwareStrategy(ReActAgentStrategy):
         self._store_final_response(UniResponse(role="assistant", content="", tool_calls=None))
 
     async def call_tool(self, tool_call: ToolCall) -> Any:
-        # A tool result is text or, since core 1.4, a list of content blocks;
-        # the full value goes back to the model, the clipped copy is recorded.
+        # The full tool result (text or content blocks) goes to the model; the clip is recorded.
         """Execute one tool call, bounded in time and cancelable by the user.
 
         The call is announced on the stream first, so the UI offers 取消 for
@@ -315,7 +314,7 @@ class LimitAwareStrategy(ReActAgentStrategy):
                 )
 
     async def _tool_timeout(self) -> float:
-        """The global wall-clock limit for one call; ``0`` means no limit."""
+        """The global wall-clock limit for one call; `0` means no limit."""
         try:
             return float((await load_settings()).tool_timeout)
         except (OSError, ValueError):  # pragma: no cover - unreadable settings file
@@ -346,13 +345,13 @@ class LimitAwareStrategy(ReActAgentStrategy):
     ) -> None:
         """Write the call's payload into the transcript.
 
-        AmritaCore's own ``function_call`` events carry the tool name and the
-        ``tool_id`` but not the arguments or the return value, so the UI had two
+        AmritaCore's own `function_call` events carry the tool name and the
+        `tool_id` but not the arguments or the return value, so the UI had two
         rows saying "已运行 unix_run" and nothing to look at. This emits the same
-        event *type* — the UI folds by ``tool_id``, so it lands on the row that
-        already exists — with the payload filled in. ``is_done`` is what turns
+        event *type* — the UI folds by `tool_id`, so it lands on the row that
+        already exists — with the payload filled in. `is_done` is what turns
         the row from 运行中 into 完成, so the closing event is the one carrying
-        ``result``.
+        `result`.
         """
         metadata: _ToolEventMetadata = {
             "type": "function_call",
@@ -375,7 +374,7 @@ class LimitAwareStrategy(ReActAgentStrategy):
     async def _tool_notice(self, tool_call: ToolCall, content: str, extra_type: str) -> None:
         """Record the ending in the transcript, not only on the live stream.
 
-        ``tool_running`` / ``tool_finished`` are transient — they exist so the
+        `tool_running` / `tool_finished` are transient — they exist so the
         cancel button can appear and disappear. *Why* a call ended is worth
         keeping, so it is emitted as a normal meta event that history stores.
         """
@@ -396,12 +395,12 @@ class LimitAwareStrategy(ReActAgentStrategy):
         await channel.publish(event)
 
     async def _extend(self, requests: int, extension: int) -> None:
-        """Append ``extension`` LLM requests to *this* turn.
+        """Append `extension` LLM requests to *this* turn.
 
-        The guards re-read ``agent_tool_call_limit`` off the run's config copy
-        right after ``on_limited`` returns, so raising it here is enough to keep
-        the same turn going. ``_refusal_rounds`` is cleared because no wind-down
-        happened; ``_budget_exhausted`` stays False so tools keep executing.
+        The guards re-read `agent_tool_call_limit` off the run's config copy
+        right after `on_limited` returns, so raising it here is enough to keep
+        the same turn going. `_refusal_rounds` is cleared because no wind-down
+        happened; `_budget_exhausted` stays False so tools keep executing.
         """
         new_limit = requests + extension
         self.config.function_config.agent_tool_call_limit = new_limit
@@ -426,10 +425,10 @@ class LimitAwareStrategy(ReActAgentStrategy):
     async def _abort(self) -> None:
         """End the turn here, without a wind-down request.
 
-        Leaving ``_budget_exhausted`` False is the whole mechanism: the loop
+        Leaving `_budget_exhausted` False is the whole mechanism: the loop
         guards read it as "this strategy did not opt into winding down" and
-        break out (``BreakLoop`` on the legacy path, ``False`` from the step
-        conditionals). Storing a final response keeps ``LLM_COMPLETION`` from
+        break out (`BreakLoop` on the legacy path, `False` from the step
+        conditionals). Storing a final response keeps `LLM_COMPLETION` from
         asking the model one last time, which is the difference between
         interrupting a run and merely telling it to hurry up.
         """

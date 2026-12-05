@@ -148,7 +148,7 @@ const SGR = /\u001b\[([0-9;]*)m/g;
 /**
  * Any other CSI/FE sequence, plus OSC blocks, are dropped.
  *
- * The final byte must exclude ``m`` (0x6d): that is the SGR terminator, and
+ * The final byte must exclude `m` (0x6d): that is the SGR terminator, and
  * stripping it here would delete the colours before they are parsed.
  */
 const OTHER_ESCAPES =

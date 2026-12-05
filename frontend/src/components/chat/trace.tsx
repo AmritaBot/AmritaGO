@@ -43,9 +43,9 @@ interface ToolCall {
   key: string;
   name: string;
   /**
-   * ``unknown`` is not ``failed``: the run ended without a completion event, so
-   * calling that a failure would invent an outcome. ``cancelled`` and
-   * ``timeout`` are the two ways a call can end without a result of its own.
+   * `unknown` is not `failed`: the run ended without a completion event, so
+   * calling that a failure would invent an outcome. `cancelled` and
+   * `timeout` are the two ways a call can end without a result of its own.
    */
   status: "running" | "done" | "failed" | "unknown" | "cancelled" | "timeout";
   args: string | null;
@@ -80,7 +80,7 @@ function toolNameOf(event: {
   return null;
 }
 
-/** Human-readable arguments: ``key=value`` pairs rather than raw JSON. */
+/** Human-readable arguments: `key=value` pairs rather than raw JSON. */
 function describeArgs(event: MetaEvent): string | null {
   const raw = event.metadata.arguments;
   if (raw == null) return null;
@@ -144,8 +144,7 @@ export function buildTrace(trace: Entry[], streaming: boolean): Item[] {
     }
     if (entry.kind === "text") {
       if (!entry.text.trim()) return;
-      // One utterance may arrive as several neighbouring text steps (a step
-      // event between them carries no text); they render as one block.
+      // Neighbouring text steps of one utterance render as one block.
       const last = items.at(-1);
       if (last?.kind === "text") last.text += entry.text;
       else items.push({ kind: "text", key: `x-${index}`, text: entry.text });
@@ -641,8 +640,7 @@ export function splitProcess(
     }
     process.push({ kind: "step", key: item.key, item });
   });
-  // While the turn runs, text after the last event may still be narration that
-  // a later tool call will precede; keep it inside the block until the turn ends.
+  // Text after the last event may be narration for a later tool call; keep it in the block.
   if (streaming && answer !== null && lastStep >= 0) {
     process.push({ kind: "text", key: "x-live", text: answer, live: true });
     answer = null;

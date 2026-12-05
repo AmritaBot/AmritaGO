@@ -120,7 +120,7 @@ export function ConfigField({
   );
 }
 
-/** Pick the error that belongs to ``path`` (or to one of its children). */
+/** Pick the error that belongs to `path` (or to one of its children). */
 export function errorFor(
   errors: FieldError[],
   path: string,
@@ -131,8 +131,8 @@ export function errorFor(
 }
 
 /**
- * A ``PUT`` failure carries ``{detail: {message, errors, current_hash}}`` in the
- * response body; the client surfaces the body as ``Error.message``, so it has
+ * A `PUT` failure carries `{detail: {message, errors, current_hash}}` in the
+ * response body; the client surfaces the body as `Error.message`, so it has
  * to be parsed back out for per-field display.
  */
 export function parseConfigError(error: unknown): {

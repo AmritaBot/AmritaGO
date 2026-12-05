@@ -32,7 +32,7 @@ import {
 import { cn } from "@/lib/utils";
 
 /**
- * ``tools:`` entries that match no tool at all.
+ * `tools:` entries that match no tool at all.
  *
  * A whitelist is matched by name against the *mixed* pool — a plugin tool and
  * an MCP tool are the same thing here — so a rule can legitimately point at a

@@ -2,7 +2,7 @@
  * The plan panel.
  *
  * A long task survives only if the plan is visible while it is being executed.
- * The agent writes the list with ``todo_write`` / ``todo_update``; this shows it
+ * The agent writes the list with `todo_write` / `todo_update`; this shows it
  * above the composer so the user can see progress at a glance and notice when
  * the plan and the answer have drifted apart.
  *

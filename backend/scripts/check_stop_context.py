@@ -1,15 +1,15 @@
 """Self-check for stopping a turn without losing what it already did.
 
-Run: ``uv run --no-sync python scripts/check_stop_context.py``
+Run: `uv run --no-sync python scripts/check_stop_context.py`
 
 Both halves of "insert a message while a turn runs" are covered here:
 
 * the graceful ladder — a tool call in flight keeps the interpreter inside the
   round, so the loop can never reach its boundary. Cancelling that call lets the
-  round finish and the normal ``COMMIT_MEMORY`` keep the context, instead of the
+  round finish and the normal `COMMIT_MEMORY` keep the context, instead of the
   whole turn being killed;
 * the immediate path — the turn really is gone, so the tool results it collected
-  are replayed from the transcript in the ``assistant`` + ``tool`` shape a
+  are replayed from the transcript in the `assistant` + `tool` shape a
   normal commit writes.
 """
 
@@ -34,7 +34,7 @@ class _FakeStream:
     """A suspend stream that parks on the *second* wait, or never.
 
     The first wait stands for "the loop is stuck in a tool call"; it times out
-    exactly like ``SuspendObjectStream.wait_to_suspend`` does.
+    exactly like `SuspendObjectStream.wait_to_suspend` does.
     """
 
     def __init__(self, *, park_on: int | None = 2, finish_on: int | None = None) -> None:

@@ -3,7 +3,7 @@
 The agent appends events to a :class:`StreamChannel` and a WebSocket handler
 drains it: writing never raises, so a disconnected browser cannot break a run,
 and a reconnect replays the run from the start. Storage is an append-only
-``StringIO`` holding one JSON event per line.
+`StringIO` holding one JSON event per line.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 from amrita_sense.streaming import SuspendObjectStream
 
-# Deferred ``InjectSpec`` import avoids a cycle with ``prompt_inject``.
+# Deferred `InjectSpec` import avoids a cycle with `prompt_inject`.
 if TYPE_CHECKING:
     from app.runtime.prompt_inject import InjectSpec
 
@@ -49,9 +49,9 @@ class StreamChannel:
         self.turn_task: asyncio.Task[None] | None = None
         # This turn's suspend stream, used to arm graceful stops on the correct run.
         self.stream: SuspendObjectStream[Any] | None = None
-        # ``InjectSpec`` of the workflow this turn runs.
+        # `InjectSpec` of the workflow this turn runs.
         self.inject: InjectSpec | None = None
-        # Summary of the last finished turn, republished as ``done`` by the driver.
+        # Summary of the last finished turn, republished as `done` by the driver.
         self.turn_summary: dict[str, Any] | None = None
         # Next channel in the chain; the forwarder follows it when this one ends.
         self.successor: StreamChannel | None = None
@@ -108,7 +108,7 @@ class StreamChannel:
         return len(self._buf.getvalue())
 
     def read_from(self, offset: int) -> tuple[list[str], int, bool]:
-        """Return ``(lines, new_offset, done)`` starting at ``offset``."""
+        """Return `(lines, new_offset, done)` starting at `offset`."""
         text = self._buf.getvalue()
         if offset >= len(text):
             return [], len(text), self.done
@@ -117,7 +117,7 @@ class StreamChannel:
         return lines, len(text), self.done
 
     async def wait_change(self, since_version: int, timeout: float = 30.0) -> bool:
-        """Block until new data arrives; ``False`` on timeout."""
+        """Block until new data arrives; `False` on timeout."""
         while True:
             if self._version != since_version:
                 return True

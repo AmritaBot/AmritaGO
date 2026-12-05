@@ -1,6 +1,6 @@
 """Access modes: a coarse, user-visible statement of what an agent may do.
 
-``readonly`` / ``workspace`` / ``full``. A preset declares an upper bound and
+`readonly` / `workspace` / `full`. A preset declares an upper bound and
 the client requests one per message; the effective mode is the intersection,
 so a preset can narrow a request but never widen it.
 """
@@ -125,7 +125,7 @@ def narrow(declared: list[str] | None, requested: str | None) -> str:
     allowed = [mode for mode in ACCESS_MODES if mode in declared]
     if not allowed:
         return "readonly"
-    # ``readonly`` is a subset of every other mode, so narrowing always succeeds.
+    # `readonly` is a subset of every other mode, so narrowing always succeeds.
     if want == "readonly":
         return want
     cap = allowed[-1]
@@ -162,13 +162,13 @@ def tool_allowed_for_mode(tool_name: str, mode: str) -> bool:
 
 
 def command_allowed_for_mode(command: str, mode: str) -> str | None:
-    """Return a rejection reason when ``command`` writes, else ``None``.
+    """Return a rejection reason when `command` writes, else `None`.
 
     Kept even though a read-only run no longer gets a shell: plugins can declare
     their own command-running tools, and defence in depth costs one call.
 
     This is a guard rail, not a sandbox: a determined caller can obfuscate a
-    write. The point is that an accidental ``rm -rf`` in a read-only preset is
+    write. The point is that an accidental `rm -rf` in a read-only preset is
     refused loudly rather than executed.
     """
     if mode != "readonly":

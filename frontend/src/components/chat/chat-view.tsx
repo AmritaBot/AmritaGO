@@ -296,8 +296,7 @@ function MessageBubble({
   const [editModel, setEditModel] = useState<string | null>(null);
   const [editUploading, setEditUploading] = useState(false);
   const isUser = message.role === "user";
-  // The copy button copies what the user reads as the answer; the timeline
-  // decides how it is laid out.
+  // Copy what the user reads as the answer; the timeline decides the layout.
   const { answer } = useMemo(
     () => splitSections(message.content, message.sections),
     [message.content, message.sections],
@@ -848,11 +847,10 @@ export function ChatView({
   };
 
   /**
-   * Context folding now happens inside the turn (``/compact`` is a message),
+   * Context folding now happens inside the turn (`/compact` is a message),
    * so this component no longer calls the REST endpoint.
    */
-  // Test mode fabricates its turn in the browser, so it needs no model; the
-  // gate would otherwise make a fresh install unable to use it at all.
+  // Test mode fabricates its turn in the browser, so the model gate must not apply.
   const [mock, setMock] = useState(isMockMode);
   useEffect(() => {
     const sync = (event: Event) =>
@@ -1037,7 +1035,7 @@ export function ChatView({
   };
 
   const pickStarter = (text: string) => {
-    // ``send`` refuses while the guard blocks; say why instead of doing nothing.
+    // `send` refuses while the guard blocks; say why instead of doing nothing.
     if (guard.blocked) {
       toast.error(guard.blocked);
       return;

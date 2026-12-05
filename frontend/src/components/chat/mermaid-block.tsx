@@ -1,5 +1,5 @@
 /**
- * Renders fenced ```mermaid``` blocks as diagrams.
+ * Renders fenced `mermaid` blocks as diagrams.
  *
  * Nothing is rendered while the message streams: a half-written fence is rarely
  * valid Mermaid, and each failed attempt leaves a stray error node in the page.

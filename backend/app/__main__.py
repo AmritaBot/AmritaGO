@@ -1,7 +1,7 @@
-"""Console entry point: ``python -m app`` or the ``amrita-go`` script.
+"""Console entry point: `python -m app` or the `amrita-go` script.
 
 Argument parsing lives in :mod:`app.cli` and happens before any application
-import, so ``--port`` / ``--secret`` can still override the environment.
+import, so `--port` / `--secret` can still override the environment.
 """
 
 from __future__ import annotations

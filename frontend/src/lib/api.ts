@@ -51,10 +51,10 @@ export interface SessionMeta {
   updated_at: number;
   preset: string | null;
   agent: string | null;
-  /** Directory this conversation works in; ``null`` inherits the default. */
+  /** Directory this conversation works in; `null` inherits the default. */
   workspace: string | null;
   /**
-   * Model key (``provider::model``) this conversation answers with.
+   * Model key (`provider::model`) this conversation answers with.
    *
    * Per session, not per app: the switcher edits this conversation only.
    */
@@ -80,8 +80,8 @@ export interface SessionMeta {
  *
  * Thinking, text and tool calls alternate while the model works, so they are
  * stored as one timeline rather than as a reasoning blob plus an event list.
- * ``text`` steps mirror the answer text at the point it was said; a record
- * written before they existed has none, and the client places ``content``
+ * `text` steps mirror the answer text at the point it was said; a record
+ * written before they existed has none, and the client places `content`
  * after the timeline for those.
  */
 export type TraceStep =
@@ -94,7 +94,7 @@ export type TraceStep =
  *
  * A step-driven workflow makes the model talk at every step, and each of those
  * talks summarises everything so far. The boundaries let the UI label each
- * ``text`` step of the timeline with the step that was running.
+ * `text` step of the timeline with the step that was running.
  */
 export interface AnswerSection {
   step: string;
@@ -279,17 +279,17 @@ export interface AgentPreset {
   tools: string[] | null;
   access: AccessMode[] | null;
   read_only: boolean;
-  /** ``null`` means "follow the globally active workflow". */
+  /** `null` means "follow the globally active workflow". */
   workflow: string | null;
   workflow_pinned: boolean;
   workflow_title: string | null;
   workflow_mode: WorkflowMode | null;
   workflow_mode_label: string | null;
-  /** ``"session"`` -> per-conversation scratch directory for plans/notes. */
+  /** `"session"` -> per-conversation scratch directory for plans/notes. */
   memory: "session" | null;
   /**
    * Whether this mode may ask the provider for its reasoning channel.
-   * ``null`` follows the model's own switch, ``false`` forces it off.
+   * `null` follows the model's own switch, `false` forces it off.
    */
   thinking: boolean | null;
   scope: "builtin" | "user" | "workspace";
@@ -299,7 +299,7 @@ export interface AgentPreset {
   has_custom_template: boolean;
   has_custom_prompt: boolean;
   /**
-   * ``tools:`` entries that match nothing in the mixed pool (plugin tools +
+   * `tools:` entries that match nothing in the mixed pool (plugin tools +
    * MCP tools). Reported, never enforced: an MCP server may be offline.
    */
   unknown_tools?: string[];
@@ -311,7 +311,7 @@ export interface AgentDetail extends AgentPreset {
   prompt: string;
 }
 
-/** ``chat`` answers directly, ``react`` is the plain tool loop, ``step`` adds
+/** `chat` answers directly, `react` is the plain tool loop, `step` adds
  *  a decomposition pass and step lifecycle events. */
 export type WorkflowMode = "chat" | "react" | "step";
 
@@ -360,7 +360,7 @@ export interface WorkflowListing {
   /** The workflow the active preset will actually run. */
   effective: string;
   active_agent: string;
-  /** ``null`` when the preset follows the global switch. */
+  /** `null` when the preset follows the global switch. */
   active_agent_workflow: string | null;
   /** workflow name -> presets that pin it. */
   pinned_by: Record<string, string[]>;
@@ -377,11 +377,11 @@ export interface ToolCatalogEntry {
 export interface ToolNode {
   name: string;
   description: string;
-  /** Plugin tool source name, or ``mcp:<server>``. */
+  /** Plugin tool source name, or `mcp:<server>`. */
   source: string;
   /** Kept by the global switches (this page). */
   enabled: boolean;
-  /** Admitted by the active preset's ``tools`` whitelist. */
+  /** Admitted by the active preset's `tools` whitelist. */
   preset_allowed: boolean;
   /** The active preset declares a whitelist at all. */
   preset_pinned: boolean;
@@ -526,9 +526,9 @@ export interface ConfirmRequest {
 /**
  * A run that spent its tool-call budget is asking whether to keep going.
  *
- * Answering ``continue`` appends `extension` rounds to **this turn**, so the
- * run picks up where it stopped; ``graceful`` winds it down and ``abort`` cuts
- * it off. A timeout or a closed tab is treated as ``graceful``.
+ * Answering `continue` appends `extension` rounds to **this turn**, so the
+ * run picks up where it stopped; `graceful` winds it down and `abort` cuts
+ * it off. A timeout or a closed tab is treated as `graceful`.
  */
 export interface ToolLimitRequest {
   request_id: string;
@@ -602,7 +602,7 @@ export interface CoreConfigField {
   unsafe?: boolean;
   unsafe_reason?: string | null;
   /**
-   * ``file`` when the saved config actually contains this key, ``default``
+   * `file` when the saved config actually contains this key, `default`
    * when the form is showing the library default because the key is absent
    * (fresh install, or a field added by a newer AmritaCore).
    */
@@ -656,7 +656,7 @@ export type StreamEvent =
   | { type: "reasoning"; text: string }
   | { type: "meta"; content: string; metadata: Record<string, unknown> }
   | ({ type: "confirm" } & ConfirmRequest)
-  // ``status`` says what ended the request: answered, timed_out or cancelled.
+  // `status` says what ended the request: answered, timed_out or cancelled.
   | { type: "confirm_closed"; request_id: string; status?: string }
   | ({ type: "limit" } & ToolLimitRequest)
   | ({ type: "tool_running" } & RunningTool)
@@ -733,9 +733,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 /**
  * Turn a failed response into one readable line.
  *
- * The backend answers with FastAPI's ``{"detail": "…"}`` envelope, so a naive
- * ``response.text()`` put JSON — complete with escaped quotes and doubled
- * backslashes — in front of the user. ``detail`` is also the only place the
+ * The backend answers with FastAPI's `{"detail": "…"}` envelope, so a naive
+ * `response.text()` put JSON — complete with escaped quotes and doubled
+ * backslashes — in front of the user. `detail` is also the only place the
  * actual reason lives ("目录不存在：…"), while the status code says nothing.
  */
 async function errorMessage(response: Response): Promise<string> {
@@ -1041,7 +1041,7 @@ export const api = {
   /**
    * Point one conversation at a workspace and/or agent.
    *
-   * ``undefined`` leaves a field alone, so the two switchers can update the
+   * `undefined` leaves a field alone, so the two switchers can update the
    * session independently of each other.
    */
   setSessionConfig: (

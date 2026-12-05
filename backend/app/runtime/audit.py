@@ -1,6 +1,6 @@
 """Human-in-the-loop confirmation for tool calls.
 
-The tool publishes a ``confirm`` event into the session stream and parks on a
+The tool publishes a `confirm` event into the session stream and parks on a
 future that the chat socket resolves with an approval (optionally with an
 edited command) or a rejection (with a reason). Policy lives in the tool; this
 module only knows how to ask. Every failure mode resolves to "not approved".
@@ -65,7 +65,7 @@ class AuditBroker:
     def is_pending(self, request_id: str) -> bool:
         """Whether an answer could still reach a caller.
 
-        A replayed ``confirm`` whose request is gone would raise a prompt whose
+        A replayed `confirm` whose request is gone would raise a prompt whose
         only possible outcome is "已过期", so the drain uses this to drop it
         before it ever reaches the browser.
         """
@@ -176,7 +176,7 @@ class AuditBroker:
     def reject_session(self, session_id: str, reason: str) -> int:
         """Deny only *this* conversation's outstanding confirmations.
 
-        ``reject_all`` would also answer a question parked by another session,
+        `reject_all` would also answer a question parked by another session,
         silently cancelling work the user never asked to stop. Sessions run
         concurrently, so a stop has to be scoped to the one that asked for it.
         """

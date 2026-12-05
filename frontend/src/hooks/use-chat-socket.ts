@@ -53,9 +53,9 @@ export interface LiveUsage {
 /**
  * One step of the turn, in arrival order.
  *
- * ``reasoning`` and ``event`` are kept apart from ``content``/``events`` so the
+ * `reasoning` and `event` are kept apart from `content`/`events` so the
  * transcript can render thinking and tool calls as one timeline: the order is
- * the information, and separate buckets lose it. ``text`` is the answer as it
+ * the information, and separate buckets lose it. `text` is the answer as it
  * was said, so a paragraph written between two tool calls renders between them.
  */
 export type TraceEntry =
@@ -72,7 +72,7 @@ export interface ChatMessage {
   /** Thinking and tool steps interleaved, exactly as they arrived. */
   trace: TraceEntry[];
   /**
-   * Where each step's narration ends in ``content``.
+   * Where each step's narration ends in `content`.
    *
    * Everything after the last boundary is the answer; the rest is folded by
    * the bubble, because a step-driven workflow summarises the whole task at
@@ -150,9 +150,9 @@ function appendText(trace: TraceEntry[], text: string): TraceEntry[] {
 /**
  * A message waiting to become the next turn.
  *
- * ``bubbleId`` is drawn the moment the message is sent: the server never
+ * `bubbleId` is drawn the moment the message is sent: the server never
  * echoes a queued prompt, and the bubble belongs where it was sent rather
- * than after the steps of the turn it interrupted. ``handle`` is the server's
+ * than after the steps of the turn it interrupted. `handle` is the server's
  * acknowledgement and the only thing a revoke can name.
  */
 export interface QueuedPrompt {
@@ -163,7 +163,7 @@ export interface QueuedPrompt {
 }
 
 /**
- * Close the current step's narration at the end of ``content``.
+ * Close the current step's narration at the end of `content`.
  *
  * Mirrors the backend's rule exactly: a boundary is only worth recording when
  * there is text in front of it, so a step that announced itself before saying
@@ -219,7 +219,7 @@ export function useChatSocket(sessionId: string | null) {
   const socketRef = useRef<WebSocket | null>(null);
   const pendingRef = useRef<Pending>({ text: "", reasoning: "" });
   const timerRef = useRef<number | null>(null);
-  // Pending timers of a front-end test-mode turn, so ``stop()`` can cancel it.
+  // Pending timers of a front-end test-mode turn, so `stop()` can cancel it.
   const mockTimers = useRef<number[]>([]);
   const activeIdRef = useRef<string | null>(null);
   const streamIdRef = useRef<string | null>(null);
@@ -233,9 +233,9 @@ export function useChatSocket(sessionId: string | null) {
   const messagesRef = useRef<ChatMessage[]>([]);
   // Track a stop waiting for its suspend point so a second press can escalate it.
   const stoppingRef = useRef(false);
-  // Mirror of ``queuedPrompt`` so callbacks read the latest value.
+  // Mirror of `queuedPrompt` so callbacks read the latest value.
   const queuedRef = useRef<QueuedPrompt | null>(null);
-  // Mirror of ``busy``: ``send`` must see the value this tick, not last render.
+  // Mirror of `busy`: `send` must see the value this tick, not last render.
   const busyRef = useRef(false);
   // Work to run once the current run closes, e.g. the resend after an edit.
   const afterDoneRef = useRef<(() => void) | null>(null);
@@ -355,7 +355,7 @@ export function useChatSocket(sessionId: string | null) {
       thinkTotalRef.current = 0;
       const id = activeIdRef.current;
       activeIdRef.current = null;
-      // A chained turn keeps the run alive: ``busy`` only ends with ``done``.
+      // A chained turn keeps the run alive: `busy` only ends with `done`.
       if (!options?.keepBusy) updateBusy(false);
       if (!id) return;
       setMessages((prev) =>
@@ -425,9 +425,7 @@ export function useChatSocket(sessionId: string | null) {
                 base.pop();
               }
             }
-            // Adopt the id the entry got on disk. Without this the bubble keeps
-            // a client-only uuid, and forking from it asks for an entry that
-            // does not exist.
+            // Adopt the on-disk id; a client-only uuid cannot be forked from.
             const serverId = event.entry_id;
             if (serverId && !base.some((message) => message.id === serverId)) {
               for (let index = base.length - 1; index >= 0; index -= 1) {
@@ -591,8 +589,7 @@ export function useChatSocket(sessionId: string | null) {
             { usage: event.usage ?? null, live: null },
             { keepBusy: true },
           );
-          // Same reason as the user bubble: the stored entry id is the only
-          // one a fork can address.
+          // Same as the user bubble: only the stored entry id can be forked from.
           if (event.entry_id && bubbleId) {
             const entryId = event.entry_id;
             setMessages((prev) =>
@@ -633,7 +630,7 @@ export function useChatSocket(sessionId: string | null) {
           break;
         }
         case "unqueued": {
-          // ``too_late`` means the turn already started, so the bubble stays.
+          // `too_late` means the turn already started, so the bubble stays.
           const current = queuedRef.current;
           if (current?.handle?.id !== event.handle_id) break;
           if (event.status === "revoked") {
@@ -782,7 +779,7 @@ export function useChatSocket(sessionId: string | null) {
     };
 
     socket.onerror = () => {
-      // ``onclose`` follows; nothing to do but let the retry run.
+      // `onclose` follows; nothing to do but let the retry run.
     };
   }, [handleEvent]);
 
@@ -801,7 +798,7 @@ export function useChatSocket(sessionId: string | null) {
  * Place a turn's answer text into its timeline.
  *
  * Turns recorded before text steps existed hold only thinking and events; the
- * answer is in ``content`` with a boundary per step event. Each step event
+ * answer is in `content` with a boundary per step event. Each step event
  * closed the narration written before it, so the text up to that boundary
  * belongs right above the event; whatever follows the last boundary is the
  * answer and goes at the end. Records that already carry text steps are
@@ -915,7 +912,7 @@ function placeText(
   /**
    * Re-read the session from disk and re-open the socket.
    *
-   * The old version only re-fetched ``history.jsonl``, which is written at the
+   * The old version only re-fetched `history.jsonl`, which is written at the
    * *end* of a turn — so pressing it mid-run, or right after a finished turn,
    * changed nothing on screen and looked broken. Reconnecting matters just as
    * much: the server replays an unfinished run's buffer from offset 0, and that
@@ -1149,8 +1146,8 @@ function placeText(
    * exchange, and a retry is a new turn everywhere else in the app too, so a
    * silent rewrite would describe a conversation that never happened.
    *
-   * Returns ``false`` when there is nothing to retry, or when the socket is down
-   * (``send`` already kicks off a reconnect, so the button stays usable).
+   * Returns `false` when there is nothing to retry, or when the socket is down
+   * (`send` already kicks off a reconnect, so the button stays usable).
    */
   const retry = useCallback(() => {
     const list = messagesRef.current;
@@ -1184,7 +1181,7 @@ function placeText(
    * The server ends the running turn, drops the queued message and rolls the
    * context back to before that prompt; the same tail is removed here so the
    * bubble for the new text lands where the old one was. Because the server
-   * answers only after the run has closed, the resend waits for ``done`` when
+   * answers only after the run has closed, the resend waits for `done` when
    * the edit arrived mid-turn.
    */
   const editPrompt = useCallback(

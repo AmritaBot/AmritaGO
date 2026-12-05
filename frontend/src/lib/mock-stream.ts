@@ -819,7 +819,7 @@ export function finishMockAudit({
   command: string;
   reason: string;
   original: string;
-  /** ``false`` when other fabricated requests are still parked. */
+  /** `false` when other fabricated requests are still parked. */
   final?: boolean;
 }): void {
   const edited = approved && command.trim() !== original.trim();
@@ -832,7 +832,7 @@ export function finishMockAudit({
       type: "function_call",
       function_name: "unix_run",
       arguments: { command: approved ? command : original },
-      // ``is_done`` is what turns the row from 未返回 into 完成.
+      // `is_done` is what turns the row from 未返回 into 完成.
       is_done: true,
       result: approved ? "exit 0" : "用户拒绝执行",
     },

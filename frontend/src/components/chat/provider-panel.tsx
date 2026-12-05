@@ -150,8 +150,7 @@ export function ProviderPanel({
     draft.id !== null && draft.protocol && !protocols.includes(draft.protocol)
       ? [...protocols, draft.protocol]
       : protocols;
-  // An empty list means the core registers no adapter at all: say so instead of
-  // rendering a select with nothing in it.
+  // An empty list means no adapter is registered; say so instead of an empty select.
   const noProtocols = protocols.length === 0;
 
   const reload = useCallback(() => {
@@ -161,8 +160,8 @@ export function ProviderPanel({
   /**
    * Ask the saved provider which models it serves.
    *
-   * ``quiet`` is for the automatic fetch after a save: a gateway without
-   * ``/models`` is not an error the user needs a toast about, it just means
+   * `quiet` is for the automatic fetch after a save: a gateway without
+   * `/models` is not an error the user needs a toast about, it just means
    * the list has to be typed in by hand.
    */
   const runProbe = async (

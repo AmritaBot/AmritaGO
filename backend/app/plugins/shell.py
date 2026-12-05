@@ -1,6 +1,6 @@
 """Shell tools: one plugin per *family*, sharing one session layer.
 
-``unix`` covers bash, zsh and WSL; ``pwsh`` stays separate because its dialect
+`unix` covers bash, zsh and WSL; `pwsh` stays separate because its dialect
 and path form differ. The shared layer is :class:`app.tools.shell.ShellSession`.
 An optional audit gate can show a command to the user, who may edit or reject
 it with a reason returned to the model as an ordinary tool result.
@@ -48,7 +48,7 @@ _COMMAND_ARG = "command"
 _TIMEOUT_ARG = "timeout"
 _CWD_ARG = "cwd"
 
-# Approval policy: ``rules`` (allow-list), ``bypass`` (never ask), ``writes``, ``always``.
+# Approval policy: `rules` (allow-list), `bypass` (never ask), `writes`, `always`.
 AuditMode = Literal["rules", "bypass", "writes", "always"]
 
 
@@ -133,7 +133,7 @@ class ShellConfig(BaseModel):
     @field_validator("audit", mode="before")
     @classmethod
     def _migrate_off(cls, value: Any) -> Any:
-        """``off`` was the old spelling of "never ask"; keep those files valid."""
+        """`off` was the old spelling of "never ask"; keep those files valid."""
         if isinstance(value, str) and value.strip().lower() == "off":
             return "bypass"
         return value
@@ -254,18 +254,18 @@ def _flavour_for(kind: ShellKind, config: ShellConfig) -> str:
 
 
 def _split_rules(raw: str) -> list[str]:
-    """One rule per line, with ``,``/``;`` accepted so a single-line input works."""
+    """One rule per line, with `,`/`;` accepted so a single-line input works."""
     return [part.strip() for part in re.split(r"[\n,;]+", raw or "") if part.strip()]
 
 
 def _rule_regex(rule: str) -> re.Pattern[str]:
-    """``git status*`` -> a full-match pattern; ``*`` is the only wildcard."""
+    """`git status*` -> a full-match pattern; `*` is the only wildcard."""
     parts = [re.escape(piece) for piece in rule.split("*")]
     return re.compile(".*".join(parts), re.IGNORECASE | re.DOTALL)
 
 
 def matches_rule(rules: str, command: str) -> str | None:
-    """The first rule that matches the whole command, or ``None``."""
+    """The first rule that matches the whole command, or `None`."""
     for rule in _split_rules(rules):
         try:
             if _rule_regex(rule).fullmatch(command.strip()):
@@ -281,7 +281,7 @@ async def _audit(
     command: str,
     config: ShellConfig,
 ) -> tuple[str, str | None]:
-    """Ask the user about ``command``; return ``(command, rejection_reason)``.
+    """Ask the user about `command`; return `(command, rejection_reason)`.
 
     Anything that goes wrong (no channel, timeout, no answer) resolves to
     "do not run".

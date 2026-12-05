@@ -6,7 +6,7 @@
  * times and the real answer is buried in the middle of it. The backend records
  * where each step's narration ends; the text after the last boundary is the
  * answer. The narration itself is shown inside the folded execution block (see
- * ``Trace``), so this module only decides where the copy button's text starts.
+ * `Trace`), so this module only decides where the copy button's text starts.
  */
 
 import type { AnswerSection } from "@/lib/api";

@@ -3,7 +3,7 @@
 Creates a temporary skill in the workspace skills directory, then asserts:
   * discovery lists it,
   * the tool pool contains a tool named after the skill,
-  * faskill's ``$ARGUMENTS`` substitution reaches the tool result,
+  * faskill's `$ARGUMENTS` substitution reaches the tool result,
   * disabling removes the tool.
 
     .venv/Scripts/python.exe scripts/check_skills.py
@@ -18,7 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
-# Run the file directly from ``backend/``: make the package importable there.
+# Run the file directly from `backend/`: make the package importable there.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.capabilities.skills import (

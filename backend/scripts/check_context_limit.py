@@ -1,10 +1,10 @@
 """Self-check for the context message ceiling wiring.
 
-Run: ``uv run --no-sync python scripts/check_context_limit.py``
+Run: `uv run --no-sync python scripts/check_context_limit.py`
 
-The app-level ``context_message_limit`` is a *user* setting, so it has to reach
-AmritaCore's ``llm.memory_length_limit`` on every run; a non-positive value means
-"no ceiling" and Core spells that as ``0``. The API schema is checked too,
+The app-level `context_message_limit` is a *user* setting, so it has to reach
+AmritaCore's `llm.memory_length_limit` on every run; a non-positive value means
+"no ceiling" and Core spells that as `0`. The API schema is checked too,
 because a bound the form cannot save is a bound the user cannot remove.
 """
 
@@ -28,7 +28,7 @@ from app.runtime.tool_limit import for_run
 
 def check_override() -> None:
     """Every saved value lands on the run config, with -1 flattened to 0."""
-    # ``for_run`` copies the process-wide config, which the app sets at startup.
+    # `for_run` copies the process-wide config, which the app sets at startup.
     set_config(AmritaConfig())
     for value, expected in ((200, 200), (37, 37), (0, 0), (-1, 0)):
         asyncio.run(save_settings(AppSettings(context_message_limit=value)))
@@ -39,7 +39,7 @@ def check_override() -> None:
 
 
 def check_schema() -> None:
-    """``-1`` (no ceiling) is accepted; anything below it is refused."""
+    """`-1` (no ceiling) is accepted; anything below it is refused."""
     assert SettingsUpdate(context_message_limit=-1).context_message_limit == -1
     assert SettingsUpdate(context_message_limit=0).context_message_limit == 0
     assert SettingsUpdate(context_message_limit=100000).context_message_limit == 100000

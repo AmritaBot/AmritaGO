@@ -1,6 +1,6 @@
 """End-to-end check for editing the last prompt while a turn is running.
 
-Needs a live server (``python -m app``) and the mock provider:
+Needs a live server (`python -m app`) and the mock provider:
 
     uv run --no-sync python scripts/mock_openai.py --port 8099
     uv run --no-sync python scripts/e2e_edit.py

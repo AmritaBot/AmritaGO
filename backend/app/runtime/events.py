@@ -1,6 +1,6 @@
 """Plugin events, dispatched through AmritaSense's matcher system.
 
-A plugin declares ``ctx.on(event, handler)``; that becomes an AmritaSense
+A plugin declares `ctx.on(event, handler)`; that becomes an AmritaSense
 :class:`~amrita_sense.hook.matcher.Matcher` rather than an entry in a private
 list, so handlers get the same priority ordering, blocking and dependency
 injection as everything else built on AmritaSense.
@@ -40,9 +40,9 @@ class PluginEvent(BaseEvent[str], Mapping[str, Any]):
     """One event, readable both as an object and as a mapping.
 
     AmritaSense matches handler parameters by type, so a handler can ask for
-    the event itself (``event: PluginEvent``), for a plain mapping
-    (``event: Mapping[str, Any]``, what hooks used to receive), or for an
-    individual field by name — ``trigger_event`` injects the payload as
+    the event itself (`event: PluginEvent`), for a plain mapping
+    (`event: Mapping[str, Any]`, what hooks used to receive), or for an
+    individual field by name — `trigger_event` injects the payload as
     keyword arguments too.
     """
 
@@ -87,11 +87,11 @@ def _as_handler(handler: Handler) -> Callable[..., Awaitable[Any]]:
     """Wrap a synchronous handler so AmritaSense can await it.
 
     AmritaSense awaits every handler, and a plugin that declares a plain
-    ``def`` is an ordinary mistake rather than a reason to skip the hook.
-    ``functools.wraps`` keeps the signature (``inspect.signature`` follows
-    ``__wrapped__``), which is what dependency injection reads; annotations are
-    pre-evaluated so a plugin written with ``from __future__ import
-    annotations`` still resolves against *its* module, not this one.
+    `def` is an ordinary mistake rather than a reason to skip the hook.
+    `functools.wraps` keeps the signature (`inspect.signature` follows
+    `__wrapped__`), which is what dependency injection reads; annotations are
+    pre-evaluated so a plugin written with `from __future__ import
+    annotations` still resolves against *its* module, not this one.
     """
     if inspect.iscoroutinefunction(handler):
         return handler
@@ -112,9 +112,9 @@ def _as_handler(handler: Handler) -> Callable[..., Awaitable[Any]]:
 
 
 def _remove(matcher: Matcher) -> None:
-    """Drop every handler of ``matcher`` from AmritaSense's registry.
+    """Drop every handler of `matcher` from AmritaSense's registry.
 
-    The registry only offers ``register_handler``, so the bucket is rewritten
+    The registry only offers `register_handler`, so the bucket is rewritten
     under its own lock. Marking the matcher dead as well covers the narrow case
     of a dispatch that already copied the handler list.
     """
@@ -153,9 +153,9 @@ def subscribe(
     priority: int = 10,
     block: bool = False,
 ) -> Subscription:
-    """Register ``handler`` for ``event``.
+    """Register `handler` for `event`.
 
-    ``priority`` runs lower numbers first. ``block`` stops the handlers after
+    `priority` runs lower numbers first. `block` stops the handlers after
     this one; it defaults to off because several plugins may watch the same
     event, and a bus where the first listener silences the rest is a trap.
     """
@@ -168,7 +168,7 @@ def subscribe(
 
 
 async def emit(event: str, /, **payload: Any) -> None:
-    """Trigger ``event``; handlers run in priority order.
+    """Trigger `event`; handlers run in priority order.
 
     The payload travels three ways on purpose: as the event object, as mapping
     items, and as keyword arguments for dependency injection by parameter name.

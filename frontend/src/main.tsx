@@ -9,9 +9,9 @@ import "./styles.css";
 /**
  * Tab icon, one file per OS colour scheme.
  *
- * Created here rather than written into ``index.html``: the brand files are
- * copied to ``/assets/brand/`` by the build, and Bun's HTML entrypoint treats
- * every ``<link href>`` as an asset to bundle, which fails on an absolute path.
+ * Created here rather than written into `index.html`: the brand files are
+ * copied to `/assets/brand/` by the build, and Bun's HTML entrypoint treats
+ * every `<link href>` as an asset to bundle, which fails on an absolute path.
  */
 function installFavicons() {
   const variants: Array<[media: string, file: string]> = [

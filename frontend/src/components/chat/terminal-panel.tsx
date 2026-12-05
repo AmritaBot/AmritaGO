@@ -24,7 +24,7 @@ import { InfoHint } from "@/components/ui/info-hint";
 import { api, type ShellSession } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
-/** ``unix``/``bash`` reads badly; show the family only when it adds meaning. */
+/** `unix`/`bash` reads badly; show the family only when it adds meaning. */
 function shellLabel(session: ShellSession): string {
   const flavour = session.flavour ?? "";
   if (!flavour || flavour === session.shell) return session.shell;

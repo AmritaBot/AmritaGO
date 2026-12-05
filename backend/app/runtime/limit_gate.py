@@ -1,10 +1,10 @@
 """Park a run that spent its tool budget, and ask whether to keep going.
 
 Transport only: publish an event and wait for a frame on the chat socket; the
-policy belongs to the strategy that spent the budget. Answers are ``continue``
-(append rounds to this turn), ``graceful`` (wind down and answer) and ``abort``
+policy belongs to the strategy that spent the budget. Answers are `continue`
+(append rounds to this turn), `graceful` (wind down and answer) and `abort`
 (drop the turn). A timeout, a stop or a missing channel resolve to
-``graceful``.
+`graceful`.
 """
 
 from __future__ import annotations
@@ -17,10 +17,10 @@ from typing import Any, Literal
 
 from amrita_sense.logging import logger
 
-# Browser answers: ``continue`` appends rounds, ``graceful`` winds down, ``abort`` stops it.
+# Browser answers: `continue` appends rounds, `graceful` winds down, `abort` stops it.
 Action = Literal["continue", "graceful", "abort"]
 
-# Every action the browser may send; anything else is treated as ``graceful``.
+# Every action the browser may send; anything else is treated as `graceful`.
 ACTIONS: tuple[str, ...] = ("continue", "graceful", "abort")
 
 # Long enough to decide, short enough not to hold a turn open.

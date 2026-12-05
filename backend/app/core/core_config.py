@@ -134,14 +134,7 @@ UNSAFE_FIELDS: dict[str, str] = {
     "llm.memory_length_limit": "历史消息条数上限，超出部分不进入请求，Agent 会“忘记”早期内容。",
 }
 
-# Fields the UI may change; keys are dotted paths into ``AmritaConfig``.
-# Values this app does not leave at the library default.
-#
-# ``agent_tool_call_limit`` is the number of tool rounds one turn may run. The
-# library ships 10, which a real task (read a repo, run the tests, fix, rerun)
-# burns through in a few minutes and then gets cut off mid-way. 50 is the same
-# knob, just sized for work that actually takes more than a couple of steps;
-# anyone who wants the old behaviour can still set it back in 常用设置.
+# UI-editable fields (dotted paths into `AmritaConfig`); `agent_tool_call_limit` is raised from the library's 10.
 APP_DEFAULTS: dict[str, Any] = {
     "function_config.agent_tool_call_limit": 50,
 }
@@ -180,7 +173,7 @@ EDITABLE_FIELDS: tuple[str, ...] = (
 
 
 def flatten(data: dict[str, Any], parent: str = "", sep: str = ".") -> dict[str, Any]:
-    """``{"a": {"b": 1}}`` -> ``{"a.b": 1}``."""
+    """`{"a": {"b": 1}}` -> `{"a.b": 1}`."""
     out: dict[str, Any] = {}
     for key, value in data.items():
         path = f"{parent}{sep}{key}" if parent else key
@@ -192,7 +185,7 @@ def flatten(data: dict[str, Any], parent: str = "", sep: str = ".") -> dict[str,
 
 
 def _resolve_model(model: type[BaseModel], path: str) -> tuple[type[BaseModel], str] | None:
-    """Walk dotted ``path`` down to the owning model and the leaf field name."""
+    """Walk dotted `path` down to the owning model and the leaf field name."""
     parts = path.split(".")
     current: Any = model
     for part in parts[:-1]:
@@ -354,7 +347,7 @@ def _defaults() -> dict[str, Any]:
     """The library's defaults, from the live config if there is one.
 
     Falls back to a fresh model so read-only endpoints (and probes) still work
-    before ``set_config`` has run at startup.
+    before `set_config` has run at startup.
     """
     try:
         return get_config().model_dump(mode="json")
@@ -386,10 +379,10 @@ async def read_config() -> dict[str, Any]:
     changes between versions and a silent rewrite is the worst outcome:
 
     * a field present in :data:`EDITABLE_FIELDS` but **absent from the file**
-      gets ``source: "default"`` — the form shows the model default and says
+      gets `source: "default"` — the form shows the model default and says
       so, instead of pretending the user chose it;
     * a key **present in the file but gone from the model** lands in
-      ``removed`` with its raw value, so the user can see what their old
+      `removed` with its raw value, so the user can see what their old
       config contained and drop it deliberately.
     """
     stored = await read_json(PATHS.core_config)
@@ -397,8 +390,7 @@ async def read_config() -> dict[str, Any]:
     values = editable_values(raw)
     model_flat = flatten(_defaults())
     file_flat = flatten(stored) if stored else {}
-    # A file that is silent about a knob keeps the library default, which for
-    # some knobs is not what this app wants. Show the value that will run.
+    # A file silent about a knob keeps the library default; show what will run.
     for path, value in APP_DEFAULTS.items():
         if path not in file_flat:
             values[path] = value
@@ -445,7 +437,7 @@ async def prune_unknown() -> dict[str, Any]:
 
 
 async def save_config(submitted: dict[str, Any], provided_hash: str) -> dict[str, Any]:
-    """Validate ``submitted`` values and persist them.
+    """Validate `submitted` values and persist them.
 
     Unsubmitted fields keep their stored value, so a partial form submission is
     safe. Validation runs against the complete merged config, which means a
@@ -506,8 +498,7 @@ async def apply_on_startup() -> None:
     raw = await read_json(PATHS.core_config) or {}
     try:
         data = AmritaConfig.model_validate(raw).model_dump()
-        # A key the file does not mention keeps the library default; these are
-        # the ones the app overrides so a fresh install starts with sane values.
+        # Keys the file omits get the app's overrides, not the library defaults.
         stored = flatten(raw)
         changed = False
         for path, value in APP_DEFAULTS.items():
@@ -516,8 +507,7 @@ async def apply_on_startup() -> None:
                 changed = True
         set_config(AmritaConfig.model_validate(data))
         logger.info(
-            "Loaded AmritaCore config from disk"
-            + (" (app defaults applied)" if changed else "")
+            "Loaded AmritaCore config from disk" + (" (app defaults applied)" if changed else "")
         )
     except ValidationError as exc:
         logger.warning(f"Ignoring invalid core.json: {exc}")

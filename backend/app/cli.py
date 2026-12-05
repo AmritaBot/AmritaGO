@@ -1,13 +1,13 @@
 """Command line: serve the app, or work on its data.
 
 Global flags override the environment variables the app reads *at import time*,
-so they are applied before any ``app.*`` import — that is why every application
+so they are applied before any `app.*` import — that is why every application
 import in this module is inside a function. A module-level import here would
-freeze ``AMRITA_GO_PORT`` (and the credential key) before ``--port``/``--secret``
+freeze `AMRITA_GO_PORT` (and the credential key) before `--port`/`--secret`
 had a chance to take effect.
 
-Subcommands are deliberately data operations, not a second UI: ``export`` reads
-one session out to a file, ``rotate-key`` re-encrypts the credential store.
+Subcommands are deliberately data operations, not a second UI: `export` reads
+one session out to a file, `rotate-key` re-encrypts the credential store.
 """
 
 from __future__ import annotations
@@ -89,7 +89,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def apply_env(args: argparse.Namespace) -> None:
-    """Copy flag overrides into the environment before ``app`` is imported."""
+    """Copy flag overrides into the environment before `app` is imported."""
     mapping = {
         "host": "AMRITA_GO_HOST",
         "port": "AMRITA_GO_PORT",
@@ -121,7 +121,7 @@ def serve() -> int:
     from app.core.config import HOST, PORT
     from app.core.logging_setup import setup_logging
 
-    # Install before ``uvicorn.run`` so startup lines are already formatted.
+    # Install before `uvicorn.run` so startup lines are already formatted.
     setup_logging()
 
     uvicorn.run(
@@ -199,7 +199,7 @@ def _render_markdown(meta: Any, entries: list[Any]) -> str:
                     ]
                 continue
             if step.get("kind") == "text":
-                # Already printed as ``entry.content`` above.
+                # Already printed as `entry.content` above.
                 continue
             text = str(step.get("content") or "").strip()
             if not text:

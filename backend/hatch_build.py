@@ -1,8 +1,8 @@
 """Hatch build hook that bundles the built SPA into the backend artifacts.
 
 Without it a wheel holds only Python sources, so the server starts with no UI.
-The hook finds (or builds) ``frontend/dist`` and maps it to ``app/_frontend``
-in the wheel; the sdist keeps it at ``frontend/dist`` so a wheel can be rebuilt
+The hook finds (or builds) `frontend/dist` and maps it to `app/_frontend`
+in the wheel; the sdist keeps it at `frontend/dist` so a wheel can be rebuilt
 from it without Bun.
 """
 

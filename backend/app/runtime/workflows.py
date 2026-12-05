@@ -1,8 +1,8 @@
 """Workflow registry.
 
 An agent preset names a workflow in its front matter; an unknown name fails at
-save time. ``react`` is the plain tool loop. ``react-step`` decomposes the task
-into a DAG first, at the cost of one extra request, and emits ``step`` events.
+save time. `react` is the plain tool loop. `react-step` decomposes the task
+into a DAG first, at the cost of one extra request, and emits `step` events.
 Plugins may register more.
 """
 
@@ -28,7 +28,7 @@ class WorkflowError(ValueError):
     """Raised when a workflow name cannot be resolved, or a spec is inconsistent."""
 
 
-# How a workflow drives the model. Only ``mode`` is user-facing.
+# How a workflow drives the model. Only `mode` is user-facing.
 MODE_LABELS: dict[str, str] = {
     "chat": "直接回答",
     "react": "标准 ReAct",
@@ -40,9 +40,9 @@ STEP_SUSPEND_POINT = "ChatObject::single_tool_call"
 
 
 def _collect_tags(graph: NodeComposeRendered | None) -> set[str] | None:
-    """Every node tag reachable in a rendered pipeline, or ``None`` if unknown.
+    """Every node tag reachable in a rendered pipeline, or `None` if unknown.
 
-    ``None`` means the graph could not be walked (an unrendered pipeline, a
+    `None` means the graph could not be walked (an unrendered pipeline, a
     shape this helper does not know). Validation then skips instead of guessing:
     refusing a workflow because the walker failed would be worse than not
     validating it.
@@ -63,7 +63,7 @@ def _collect_tags(graph: NodeComposeRendered | None) -> set[str] | None:
             for index in range(len(node)):
                 walk(node[index])
             return
-        # ``ALIAS`` wraps a node and forwards its tag, so follow it down.
+        # `ALIAS` wraps a node and forwards its tag, so follow it down.
         walk(getattr(node, "node", None))
 
     try:
@@ -100,9 +100,9 @@ class WorkflowSpec:
     description: str
     strategy: type[AgentStrategy]
     source: str = "builtin"
-    # ``chat`` | ``react`` | ``step``, shown so "ReAct" never hides the real loop.
+    # `chat` | `react` | `step`, shown so "ReAct" never hides the real loop.
     mode: str = "react"
-    # Pre-rendered pipeline; ``None`` means AmritaCore's default graph.
+    # Pre-rendered pipeline; `None` means AmritaCore's default graph.
     pipeline: NodeComposeRendered | None = None
     # One sentence of advice; the UI shows it under the description.
     hint: str = ""

@@ -1,13 +1,13 @@
 """End-to-end smoke test for the WebSocket chat transport.
 
-Runs against a live server (``python -m app``):
+Runs against a live server (`python -m app`):
 
     .venv/Scripts/python.exe scripts/smoke_ws.py
 
 Checks:
   1. session create + history endpoints
-  2. WS handshake and ``ping``
-  3. a ``send`` without an API key yields an ``error`` frame, and the socket
+  2. WS handshake and `ping`
+  3. a `send` without an API key yields an `error` frame, and the socket
      stays usable afterwards (a failed chunk must not poison the connection)
   4. reconnect replay: a finished run is NOT replayed (history already has it)
 """

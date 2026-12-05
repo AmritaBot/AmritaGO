@@ -1,15 +1,15 @@
 """End-to-end test for retrying a failed model request and saving a failed turn.
 
-Requires the app server on :8000 (or ``AMRITA_BASE``) and
-``scripts/flaky_openai.py`` on :8098 (or ``MOCK_BASE``):
+Requires the app server on :8000 (or `AMRITA_BASE`) and
+`scripts/flaky_openai.py` on :8098 (or `MOCK_BASE`):
 
     python scripts/flaky_openai.py --port 8098 &
     python -m app &
     python scripts/e2e_retry.py
 
-With two retries: ``fail_times=5`` ends in a completed turn (tool ran once,
-one retry notice seen); ``fail_times=9`` ends in an ``error`` frame with the
-finished tool pair in ``context.json`` and the failed turn in the transcript.
+With two retries: `fail_times=5` ends in a completed turn (tool ran once,
+one retry notice seen); `fail_times=9` ends in an `error` frame with the
+finished tool pair in `context.json` and the failed turn in the transcript.
 """
 
 from __future__ import annotations

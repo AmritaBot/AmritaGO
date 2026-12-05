@@ -2,7 +2,7 @@
  * AmritaCore runtime config editor.
  *
  * Fields are rendered from the schema the backend derives from
- * ``AmritaConfig``'s Pydantic model, so this component never needs a list of
+ * `AmritaConfig`'s Pydantic model, so this component never needs a list of
  * options. The backend also returns a content hash; sending it back means a
  * concurrent edit surfaces as a 409 instead of silently overwriting someone
  * else's change — and validation errors come back per field, so they can be
@@ -353,8 +353,7 @@ export function CoreConfigEditor() {
       ),
     [config],
   );
-  // The tuning rows are edited above, but they still count as unsafe: the
-  // warning strip has to appear when one of them is what changed.
+  // Tuning rows count as unsafe so the warning strip appears when they change.
   const allUnsafe = useMemo(
     () => (config?.fields ?? []).filter((field) => field.unsafe),
     [config],

@@ -1,9 +1,9 @@
 """Retry a failed model request from the crashed request, or fail the turn with its progress kept.
 
-Retryable failures (``AdapterError`` at the root) are re-run through the
+Retryable failures (`AdapterError` at the root) are re-run through the
 middleware with the working context restored from a pre-run snapshot, so tool
 rounds that already ran are not run again. Anything else, or retries exhausted,
-is re-raised to ``run_turn`` to be saved as a failed turn.
+is re-raised to `run_turn` to be saved as a failed turn.
 """
 
 from __future__ import annotations
@@ -33,8 +33,7 @@ __all__ = [
     "root_adapter_error",
 ]
 
-# Core only re-raises what is listed here; anything else is swallowed into a
-# rolled-back context and a second, tool-less completion.
+# Core re-raises only what is listed here; anything else is swallowed into a tool-less retry.
 EXCEPTION_IGNORED: tuple[type[BaseException], ...] = (
     FallbackFailed,
     AdapterError,
@@ -49,10 +48,10 @@ _BACKOFF_MAX = 10.0
 
 
 def root_adapter_error(exc: BaseException | None) -> AdapterError | None:
-    """The :class:`AdapterError` at the root of the cause chain, or ``None``.
+    """The :class:`AdapterError` at the root of the cause chain, or `None`.
 
-    ``FallbackFailed`` is what the gateway raises; the provider's own error
-    hangs off it as ``__context__``. A failure with no adapter error at its
+    `FallbackFailed` is what the gateway raises; the provider's own error
+    hangs off it as `__context__`. A failure with no adapter error at its
     root (a strategy bug, a broken tool) is not a request failure and is not
     retried.
     """
@@ -93,17 +92,17 @@ def make_retry_middleware(
     backoff_base: float = _BACKOFF_BASE,
     backoff_max: float = _BACKOFF_MAX,
 ) -> Callable[["ChatObject"], Awaitable[None]]:
-    """Build the ``ChatObject(middleware=...)`` hook that retries a run.
+    """Build the `ChatObject(middleware=...)` hook that retries a run.
 
     Args:
-        max_retry: Retries after the first failure; ``0`` fails on the first error.
+        max_retry: Retries after the first failure; `0` fails on the first error.
         on_retry: Called before each retry with the error, the attempt number
             (1-based) and the delay, so the caller can tell the user.
-        backoff_base: Exponential backoff base in seconds; ``0`` waits nothing.
+        backoff_base: Exponential backoff base in seconds; `0` waits nothing.
         backoff_max: Upper bound of one wait in seconds.
 
     Returns:
-        An async callable of ``(chat)`` that replaces the plain interpreter run.
+        An async callable of `(chat)` that replaces the plain interpreter run.
     """
 
     async def _middleware(chat: "ChatObject") -> None:

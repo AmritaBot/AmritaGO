@@ -80,7 +80,7 @@ export function AuditPanel({
 /**
  * One parked call.
  *
- * Keyed by ``request_id``, so the draft command and the reason belong to that
+ * Keyed by `request_id`, so the draft command and the reason belong to that
  * request alone: a second prompt arriving while the first is half-edited cannot
  * inherit or overwrite it.
  */

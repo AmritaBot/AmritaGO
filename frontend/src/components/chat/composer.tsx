@@ -7,9 +7,9 @@
  *   row 2 (box): placeholder/"+" · permission chip …… model switcher · send
  *
  * Behaviours that matter:
- * - ``/`` opens a command palette filtered as you type (only commands that
+ * - `/` opens a command palette filtered as you type (only commands that
  *   actually exist are listed — no invented entries).
- * - ``@`` is reserved for file/thread mentions; here it just hints, because
+ * - `@` is reserved for file/thread mentions; here it just hints, because
  *   the workspace file index is not part of this app yet.
  * - The send button is a circle and only enabled for non-empty input, matching
  *   the reference.
@@ -63,9 +63,9 @@ export interface AgentOption {
   /** Which loop the preset runs: 直接回答 / 标准 ReAct / 步进 ReAct. */
   workflowMode?: string | null;
   workflowModeLabel?: string | null;
-  /** ``false`` when the preset follows the globally active workflow. */
+  /** `false` when the preset follows the globally active workflow. */
   workflowPinned?: boolean;
-  /** Modes the preset declares; ``null`` means "all of them". */
+  /** Modes the preset declares; `null` means "all of them". */
   access?: Permission[] | null;
 }
 
@@ -130,12 +130,12 @@ const COMMAND_ICONS = {
 };
 
 /**
- * ``reasoning_effort`` levels the model switcher offers.
+ * `reasoning_effort` levels the model switcher offers.
  *
  * The value goes to the provider verbatim and providers accept different
- * subsets, so this is a shortlist rather than a contract. ``""`` means "keep
- * the core default" — for a model with 思考 enabled that is ``high``, for the
- * rest no ``reasoning_effort`` is sent at all.
+ * subsets, so this is a shortlist rather than a contract. `""` means "keep
+ * the core default" — for a model with 思考 enabled that is `high`, for the
+ * rest no `reasoning_effort` is sent at all.
  */
 const THINKING_EFFORTS = [
   { value: "", label: "默认（思考模型为 high）" },
@@ -201,8 +201,8 @@ export function Composer({
   guard: GuardState;
   /**
    * Send text. While a turn runs the text is queued for the next turn, and
-   * *mode* says how the running turn should end: ``graceful`` waits for the
-   * declared boundary, ``immediate`` cuts it now.
+   * *mode* says how the running turn should end: `graceful` waits for the
+   * declared boundary, `immediate` cuts it now.
    */
   onSend: (text: string, mode?: StopMode) => void;
   onStop: (mode: StopMode) => void;
@@ -214,13 +214,13 @@ export function Composer({
   onSelectAgent: (name: string) => void;
   onSelectModel: (name: string) => void;
   onSelectPermission: (value: Permission) => void;
-  /** Change one model attribute from the switcher (e.g. ``thinking_effort``). */
+  /** Change one model attribute from the switcher (e.g. `thinking_effort`). */
   onConfigureModel: (
     key: string,
     patch: { thinking_effort: string | null },
   ) => void;
   onCommand: (name: string) => void;
-  /** Commands the backend will intercept (``/compact``, plugin commands, …). */
+  /** Commands the backend will intercept (`/compact`, plugin commands, …). */
   commands?: CommandOption[];
 }) {
   const [draft, setDraft] = useState("");
@@ -270,7 +270,7 @@ export function Composer({
     [clientCommands, serverCommands],
   );
 
-  /** ``/xxx`` at the very start of the input opens the palette. */
+  /** `/xxx` at the very start of the input opens the palette. */
   const slashQuery = useMemo(() => {
     const match = /^\/([a-zA-Z\u4e00-\u9fa5]*)$/.exec(draft.trim());
     return match ? match[1].toLowerCase() : null;
@@ -314,7 +314,7 @@ export function Composer({
 
   // While busy, the primary button queues this draft for the next turn.
   const hasInput = draft.trim().length > 0 || attachments.length > 0;
-  // ``graceful`` is a real choice only when the workflow declared a boundary.
+  // `graceful` is a real choice only when the workflow declared a boundary.
   const graceful = Boolean(inject?.graceful);
   const boundary = inject?.boundary || "下一个安全点";
   const offerMode: StopMode = stopping ? "immediate" : "graceful";

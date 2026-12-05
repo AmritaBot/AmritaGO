@@ -29,7 +29,7 @@ export function InfoHint({
   label?: string;
   className?: string;
   align?: "start" | "end";
-  /** ``top`` for a hint sitting at the bottom of the window (the run strip). */
+  /** `top` for a hint sitting at the bottom of the window (the run strip). */
   side?: "bottom" | "top";
   size?: "sm" | "md";
 }) {

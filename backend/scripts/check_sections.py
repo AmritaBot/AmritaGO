@@ -1,6 +1,6 @@
 """Self-check for step-narration folding.
 
-Run: ``uv run --no-sync python scripts/check_sections.py``
+Run: `uv run --no-sync python scripts/check_sections.py`
 
 A step-driven workflow makes the model narrate at every step, and each of those
 narrations summarises the whole task. The boundaries are recorded here so the UI
@@ -21,7 +21,7 @@ from app.runtime.agent_runtime import TurnDraft
 
 
 def split(content: str, sections: list[dict]) -> tuple[list[dict], str]:
-    """Mirror of the frontend's ``splitSections``."""
+    """Mirror of the frontend's `splitSections`."""
     cuts = [item for item in sections if 0 < item["end"] <= len(content)]
     while cuts and not content[cuts[-1]["end"] :].strip():
         cuts.pop()
@@ -38,7 +38,7 @@ def split(content: str, sections: list[dict]) -> tuple[list[dict], str]:
 
 
 def build(blocks: list[str], boundaries: list[int]) -> TurnDraft:
-    """Feed ``blocks`` and close a section at each index in ``boundaries``."""
+    """Feed `blocks` and close a section at each index in `boundaries`."""
     draft = TurnDraft(session_id="check")
     for index, block in enumerate(blocks):
         draft.answer.append(block)

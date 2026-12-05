@@ -1,15 +1,15 @@
 """End-to-end check for stop-and-queue behaviour.
 
-Needs a live server (``python -m app``) and the mock provider:
+Needs a live server (`python -m app`) and the mock provider:
 
     uv run --no-sync python scripts/mock_openai.py --port 8099
     uv run --no-sync python scripts/e2e_inject.py
 
 What it asserts:
-  1. ``react-step`` advertises a graceful suspend point; ``react`` does not.
-  2. ``prompt_offer`` queues a message and ends the current turn at that point.
+  1. `react-step` advertises a graceful suspend point; `react` does not.
+  2. `prompt_offer` queues a message and ends the current turn at that point.
   3. The queued message becomes the next turn on the *same* socket.
-  4. ``prompt_revoke`` withdraws a queued message without ending the turn.
+  4. `prompt_revoke` withdraws a queued message without ending the turn.
 """
 
 from __future__ import annotations

@@ -2,11 +2,11 @@
 
 A command is a named handler that runs *inside* the turn's stream: the user's
 message is still written to history and everything the handler emits lands in
-the same trace, so ``/compact`` reads like any other step instead of a hidden
+the same trace, so `/compact` reads like any other step instead of a hidden
 side effect behind a REST call.
 
 Registration follows the plugin lifecycle. Built-ins live here; a plugin
-declares more with ``ctx.command(...)``, and the plugin runtime installs the
+declares more with `ctx.command(...)`, and the plugin runtime installs the
 declared set into this registry on activation — so a command disappears with
 the plugin that provided it, with no unregister call to forget.
 
@@ -36,8 +36,8 @@ class CommandError(RuntimeError):
 class CommandContext:
     """What a handler is given: the turn's identity plus a way to speak.
 
-    ``emit`` writes a meta event (a step in the trace, persisted in history);
-    ``say`` writes answer text. Both go through the run's channel, so a
+    `emit` writes a meta event (a step in the trace, persisted in history);
+    `say` writes answer text. Both go through the run's channel, so a
     command's output survives a reload exactly like an agent's.
     """
 
@@ -72,15 +72,15 @@ class CommandContext:
 
 @dataclass(frozen=True)
 class CommandSpec:
-    """One command. ``handler`` returns the text to persist, or ``None``."""
+    """One command. `handler` returns the text to persist, or `None`."""
 
     name: str
     title: str
     description: str
     handler: CommandHandler
-    # Shown in ``/help``; defaults to ``/<name>``.
+    # Shown in `/help`; defaults to `/<name>`.
     usage: str = ""
-    # ``builtin`` or the plugin that declared it.
+    # `builtin` or the plugin that declared it.
     source: str = "builtin"
 
     @property
@@ -125,9 +125,9 @@ async def fold_session(
 ) -> FoldOutcome:
     """Fold older history into the summary, once.
 
-    Shared by ``/compact`` and the REST endpoint so a manual fold and an
-    automatic one leave the same history behind. ``announce`` is called with
-    ``(folded, kept)`` after the plan is known and before the model is asked —
+    Shared by `/compact` and the REST endpoint so a manual fold and an
+    automatic one leave the same history behind. `announce` is called with
+    `(folded, kept)` after the plan is known and before the model is asked —
     that gap is where the UI shows "compacting".
     """
     from amrita_core.components.compaction import ContextCompactor, split_history
@@ -184,7 +184,7 @@ async def fold_session(
 
 
 async def _compact(ctx: CommandContext) -> str | None:
-    """``/compact``: fold older messages into the summary, in this turn."""
+    """`/compact`: fold older messages into the summary, in this turn."""
 
     async def announce(folded: int, kept: int) -> None:
         await ctx.emit(
@@ -231,7 +231,7 @@ async def _compact(ctx: CommandContext) -> str | None:
 
 
 async def _help(ctx: CommandContext) -> str | None:
-    """``/help``: list what this install actually registers."""
+    """`/help`: list what this install actually registers."""
     lines = ["可用指令：", ""]
     lines.extend(f"- `{spec.command_line}` — {spec.description}" for spec in COMMANDS.list())
     text = "\n".join(lines)
@@ -286,10 +286,10 @@ class CommandRegistry:
         return spec
 
     def match(self, text: str) -> CommandMatch | None:
-        """``/name rest`` when ``name`` is registered, else ``None``.
+        """`/name rest` when `name` is registered, else `None`.
 
         An unregistered slash word is *not* an error: a message may legitimately
-        start with ``/`` (a path, a regex). Only a known name diverts the turn.
+        start with `/` (a path, a regex). Only a known name diverts the turn.
         """
         stripped = text.strip()
         if not stripped.startswith("/"):

@@ -1,7 +1,7 @@
 """Per-session scratch directory for plans and working notes.
 
-A preset opts in with ``memory: session``; the directory is
-``~/.amrita/sessions/<id>/memory`` — inside the session, so it is deleted with
+A preset opts in with `memory: session`; the directory is
+`~/.amrita/sessions/<id>/memory` — inside the session, so it is deleted with
 the conversation, but outside the workspace, so a read-only preset can still
 keep notes.
 """
@@ -63,7 +63,7 @@ def describe(session_id: str) -> str:
 
 
 def _target(root: Path, raw: Any) -> Path:
-    """Resolve ``raw`` under ``root``; anything else is an error."""
+    """Resolve `raw` under `root`; anything else is an error."""
     name = str(raw or "").strip()
     if not name:
         raise ValueError("name is required")

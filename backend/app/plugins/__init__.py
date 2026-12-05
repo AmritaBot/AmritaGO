@@ -2,7 +2,7 @@
 
 A plugin is a callable that receives a :class:`PluginContext`, declares tools,
 MCP servers, workflows and event handlers, then yields once to mark the end of
-setup; code after the ``yield`` runs on unload. Registration only records the
+setup; code after the `yield` runs on unload. Registration only records the
 plugin — each activation collects declarations into a fresh immutable
 :class:`PluginSnapshot`.
 
@@ -49,7 +49,7 @@ class PluginRegistrationError(PluginError):
 class ToolSource:
     """Lazy factory for a group of tools.
 
-    ``build`` receives a capability context owned by the runtime layer. A
+    `build` receives a capability context owned by the runtime layer. A
     provider never receives the global tool manager, so it cannot mutate it.
     """
 
@@ -214,7 +214,7 @@ class _Activation:
         """Register a slash command, owned by the plugin declaring it.
 
         The source is stamped here rather than trusted from the caller: a
-        command that appears in ``/help`` under the wrong plugin is worse than
+        command that appears in `/help` under the wrong plugin is worse than
         no attribution at all.
         """
         if not self._current:
@@ -225,11 +225,11 @@ class _Activation:
         self._commands.append(spec.name)
 
     def add_hook(self, event: str) -> None:
-        """Count a handler for ``event``.
+        """Count a handler for `event`.
 
         The handler was already registered with AmritaSense by
         :meth:`PluginContext.on`; the snapshot only needs to know the event is
-        in use, so ``/api/agents`` can report it.
+        in use, so `/api/agents` can report it.
         """
         self.hooks[event] = self.hooks.get(event, 0) + 1
         self._hooks.append(event)
@@ -383,12 +383,12 @@ class PluginContext:
     ) -> Callable[[HookHandler], HookHandler] | None:
         """Subscribe to a runtime event.
 
-        The handler becomes an AmritaSense matcher: ``priority`` runs lower
-        numbers first, and ``block`` stops the handlers after this one. Blocking
+        The handler becomes an AmritaSense matcher: `priority` runs lower
+        numbers first, and `block` stops the handlers after this one. Blocking
         is off by default because several plugins may watch the same event, and
         a bus where the first listener silences the rest is a trap.
 
-        Usable as ``ctx.on("run_end", handler)`` or as a decorator. Handlers are
+        Usable as `ctx.on("run_end", handler)` or as a decorator. Handlers are
         removed from AmritaSense when the plugin unloads, so a disabled plugin
         leaves nothing behind.
         """
@@ -633,17 +633,17 @@ def debug_enabled() -> bool:
 
 
 def _bundled(spec: _PluginSpec) -> bool:
-    """Built-ins live in ``app.plugins.*``; external modules are file-loaded."""
+    """Built-ins live in `app.plugins.*`; external modules are file-loaded."""
     return spec.module.startswith("app.")
 
 
 async def sync_plugin_states(settings: Any) -> Any:
-    """Make ``settings.enabled_plugins`` authoritative, then persist a change.
+    """Make `settings.enabled_plugins` authoritative, then persist a change.
 
-    ``None`` means "no allow-list yet": a fresh install enables only bundled
+    `None` means "no allow-list yet": a fresh install enables only bundled
     plugins, an existing settings file keeps whatever is currently registered.
     Afterwards anything absent from the list stays off, so plugins added later
-    default to disabled. Legacy ``disabled_plugins`` is migrated once.
+    default to disabled. Legacy `disabled_plugins` is migrated once.
     """
     from app.core.settings import save_settings
 
@@ -683,7 +683,7 @@ async def sync_plugin_states(settings: Any) -> Any:
 
 
 def load_external_plugins(runtime: PluginRuntime, directory: Path | None = None) -> int:
-    """Import ``~/.amrita/plugins/*.py`` and register their ``plugin`` hook.
+    """Import `~/.amrita/plugins/*.py` and register their `plugin` hook.
 
     Separate from activation: importing is a one-time filesystem action, while
     activation can be repeated without re-running module top-level code.

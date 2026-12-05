@@ -112,7 +112,7 @@ from app.runtime.tool_gate import TOOLS
 from app.runtime.workflows import WORKFLOWS
 from app.tools.shell import SHELLS, available_shells
 
-# Route uvicorn's ``logging`` records into loguru before anything logs.
+# Route uvicorn's `logging` records into loguru before anything logs.
 setup_logging()
 
 # Schemas
@@ -121,14 +121,14 @@ setup_logging()
 class SessionCreateRequest(BaseModel):
     title: str = "新会话"
     preset: str | None = None
-    # ``None`` means "inherit the current default".
+    # `None` means "inherit the current default".
     workspace: str | None = None
     agent: str | None = None
     model: str | None = None
 
 
 class SessionConfigRequest(BaseModel):
-    """What a session can be re-pointed at. ``None`` leaves a field alone."""
+    """What a session can be re-pointed at. `None` leaves a field alone."""
 
     workspace: str | None = None
     agent: str | None = None
@@ -150,16 +150,16 @@ class SettingsUpdate(BaseModel):
     enabled_plugins: list[str] | None = None
     # Legacy inverted form, translated to :attr:`enabled_plugins`.
     disabled_plugins: list[str] | None = None
-    # ``graceful`` | ``ask`` — what a run does when it spends its tool budget.
+    # `graceful` | `ask` — what a run does when it spends its tool budget.
     tool_limit_policy: Literal["graceful", "ask"] | None = None
     # Rounds appended to the same turn each time the user asks to continue.
     tool_limit_extension: int | None = Field(default=None, ge=1)
     # Refusal rounds granted to a cut-off run so it can close the turn civilly.
     tool_limit_refusal_rounds: int | None = Field(default=None, ge=1)
     tool_limit_timeout: float | None = Field(default=None, ge=1)
-    # Wall-clock limit for one tool call; ``-1`` or ``0`` disables it.
+    # Wall-clock limit for one tool call; `-1` or `0` disables it.
     tool_timeout: float | None = Field(default=None, ge=-1)
-    # Messages kept in the model context; ``-1`` or ``0`` removes the ceiling.
+    # Messages kept in the model context; `-1` or `0` removes the ceiling.
     context_message_limit: int | None = Field(default=None, ge=-1)
     # Retry a provider-side request failure from the crashed request.
     request_retry_enabled: bool | None = None
@@ -174,9 +174,7 @@ class ModelPayload(BaseModel):
     multimodal: bool = False
     temperature: float = 0.7
     top_p: float = 0.8
-    # Off unless the caller asks: plenty of models reject a thinking request
-    # outright, and a default here would turn "just add a model" into an error
-    # the user never chose.
+    # Off unless asked: many models reject a thinking request outright.
     thinking: bool = False
     thinking_effort: str | None = None
     price_in: float | None = None
@@ -188,8 +186,7 @@ class ProviderPayload(BaseModel):
     id: str | None = None
     name: str
     base_url: str
-    # Omitted means "whatever this core offers first"; an explicit empty value
-    # is still rejected, so a broken client cannot slip through.
+    # Omitted means "the core's first protocol"; an explicit empty value is rejected.
     protocol: str | None = None
     max_context: int | None = None
     max_output: int = 28000
@@ -207,7 +204,7 @@ class ModelPatch(BaseModel):
     """A few knobs changed from the model switcher.
 
     Only the fields present in the request are applied, so the switcher never
-    has to send a whole entry back. ``thinking_effort: ""`` clears it, which is
+    has to send a whole entry back. `thinking_effort: ""` clears it, which is
     how the switcher returns to the default.
     """
 
@@ -220,7 +217,7 @@ class ModelPatch(BaseModel):
 class ProbePayload(BaseModel):
     """Which saved provider to probe, and optionally a URL to try instead.
 
-    No ``api_key`` field on purpose. A probe used to carry the key from the
+    No `api_key` field on purpose. A probe used to carry the key from the
     browser so a half-typed form could be tested, which put a plaintext secret
     on the wire a second time and into any request log in between. The store
     already holds the key: a probe reads it there, so the browser never handles
@@ -470,13 +467,11 @@ def _validate_provider(payload: ProviderPayload, existing: "Provider | None" = N
 
 @app.post(f"{API}/providers")
 async def upsert_provider(payload: ProviderPayload) -> dict[str, Any]:
-    """Create or update a provider. Omitting ``api_key`` keeps the stored one."""
+    """Create or update a provider. Omitting `api_key` keeps the stored one."""
     existing = await PROVIDERS.get(payload.id) if payload.id else None
     protocol = payload.protocol
     if protocol is None:
-        # An omitted protocol means the caller has no preference: take the
-        # first one this core registers, which list_protocols orders with the
-        # OpenAI shape ahead of the rest.
+        # An omitted protocol takes the core's first registered one (OpenAI shape first).
         available = list_protocols()
         if not available:
             raise HTTPException(
@@ -931,7 +926,7 @@ def _plugins_payload() -> dict[str, Any]:
 async def get_plugins() -> dict[str, Any]:
     """Registered plugins with their activation state.
 
-    A disabled plugin still appears here (with ``enabled: false`` and whatever
+    A disabled plugin still appears here (with `enabled: false` and whatever
     it contributed last time it loaded) — otherwise turning one off would hide
     the switch that turns it back on.
     """
@@ -959,7 +954,7 @@ async def reload_plugins() -> dict[str, Any]:
 class PluginConfigPayload(BaseModel):
     # Dotted paths -> values, as produced by the derived form.
     values: dict[str, Any] = Field(default_factory=dict)
-    # Hash of the snapshot the client edited. ``None`` skips the check.
+    # Hash of the snapshot the client edited. `None` skips the check.
     hash: str | None = None
 
 
@@ -977,7 +972,7 @@ def _plugin_config_model(plugin: str) -> type[BaseModel]:
 async def list_plugin_configs() -> dict[str, Any]:
     """Every plugin that declared a settings model, with current values.
 
-    The frontend renders each entry from ``fields``; nothing here knows what a
+    The frontend renders each entry from `fields`; nothing here knows what a
     given plugin's options mean.
     """
     items = [
@@ -1030,7 +1025,7 @@ async def get_tools(
 ) -> dict[str, Any]:
     """The tool pool, grouped by origin, with per-tool switch state.
 
-    Read-only: switching happens through ``PATCH /api/settings`` so the value
+    Read-only: switching happens through `PATCH /api/settings` so the value
     lives with the rest of the settings and survives a reload.
     """
     settings = await load_settings()
@@ -1255,7 +1250,7 @@ async def clear_session_endpoint(session_id: str) -> dict[str, Any]:
 
 @app.post(f"{API}/sessions/{{session_id}}/compact")
 async def compact_session_endpoint(session_id: str) -> dict[str, Any]:
-    """Fold older history into the summary on demand (``/compact``).
+    """Fold older history into the summary on demand (`/compact`).
 
     The same :func:`fold_session` the chat command runs, so a fold from here and
     one from the transcript leave identical history. Between turns only: a live
@@ -1289,8 +1284,7 @@ class BranchPayload(BaseModel):
     title: str | None = None
     # Branch at this bubble, keeping it. Works for a user message too.
     entry_id: str | None = None
-    # Fallback when ``entry_id`` is a client-side id that never reached disk:
-    # the last entry with this role and text is the bubble being forked.
+    # Fallback for a client-side `entry_id`: match the last entry with this role and text.
     entry_role: str | None = None
     entry_content: str | None = None
 
@@ -1406,7 +1400,7 @@ async def get_todos(session_id: str) -> dict[str, Any]:
     """The plan the agent is working through, as last written by its tools.
 
     Read straight off disk so a page reload shows the plan without replaying the
-    stream; the ``todos`` stream event keeps the same shape so the client can
+    stream; the `todos` stream event keeps the same shape so the client can
     apply both without special-casing.
     """
     return load_todos(session_id).to_public()
@@ -1447,7 +1441,7 @@ async def close_shell(session_id: str) -> dict[str, Any]:
 def _forwardable(line: str) -> bool:
     """Whether a buffered event is still meaningful to a client that reconnects.
 
-    A ``confirm`` is a question, and a question whose caller has already moved
+    A `confirm` is a question, and a question whose caller has already moved
     on is not history — replaying it would pop a dialog that can only answer
     "已过期". Everything else is history and is forwarded as is. The string
     check keeps the common case (deltas) from being parsed at all.
@@ -1471,7 +1465,7 @@ async def _drain(websocket: WebSocket, channel: StreamChannel, offset: int = 0) 
     loses nothing. This function never raises for a dead peer.
 
     A turn that chains into a queued prompt publishes its next channel on
-    ``successor``; the reader follows it instead of ending, so one socket sees
+    `successor`; the reader follows it instead of ending, so one socket sees
     the whole chain while every turn keeps its own buffer (a shared buffer would
     replay already-committed turns on reconnect).
     """
@@ -1535,10 +1529,10 @@ async def _ack_stop(websocket: WebSocket, injector: PromptInjectAPI, mode: StopM
 async def _forward_until_done(
     websocket: WebSocket, channel: StreamChannel, offset: int = 0
 ) -> None:
-    """Drain a channel from ``offset``, swallowing a dead peer.
+    """Drain a channel from `offset`, swallowing a dead peer.
 
-    Wrapped in a task so the reader loop stays responsive to ``ping`` and to a
-    new ``send`` while an older replay is still running.
+    Wrapped in a task so the reader loop stays responsive to `ping` and to a
+    new `send` while an older replay is still running.
     """
     try:
         await _drain(websocket, channel, offset)
@@ -1551,25 +1545,25 @@ async def chat_socket(websocket: WebSocket) -> None:
     """Bidirectional chat socket.
 
     Client -> server messages:
-      ``{"type": "send", "session_id": "...", "message": "...", "preset": "..."}``
+      `{"type": "send", "session_id": "...", "message": "...", "preset": "..."}`
           start a turn (returns immediately; events arrive on this socket)
-      ``{"type": "resume", "session_id": "...", "stream_id": "..."}``
+      `{"type": "resume", "session_id": "...", "stream_id": "..."}`
           replay a buffer from the beginning and continue live
-      ``{"type": "stop", "session_id": "...", "mode": "graceful"|"immediate"}``
-          end the running turn; ``graceful`` waits for a declared suspend point
-          and falls back to ``immediate`` when the workflow has none
-      ``{"type": "prompt_offer", "session_id": "...", "message": "...",
-          "mode": "...", "stop": true}``
+      `{"type": "stop", "session_id": "...", "mode": "graceful"|"immediate"}`
+          end the running turn; `graceful` waits for a declared suspend point
+          and falls back to `immediate` when the workflow has none
+      `{"type": "prompt_offer", "session_id": "...", "message": "...",
+          "mode": "...", "stop": true}`
           queue a message for the next turn, replacing any pending one
-      ``{"type": "prompt_revoke", "session_id": "...", "handle_id": "..."}``
+      `{"type": "prompt_revoke", "session_id": "...", "handle_id": "..."}`
           withdraw a queued message that has not started yet
-      ``{"type": "tool_cancel", "tool_id": "...", "reason": "..."}``
+      `{"type": "tool_cancel", "tool_id": "...", "reason": "..."}`
           stop one running tool call; the turn continues with the reason
-      ``{"type": "ping"}``
+      `{"type": "ping"}`
 
-    Server -> client extras: ``queued``, ``unqueued``, ``stop_ack``, and
-    ``turn_end`` (one turn finished; the stream stays open if another follows).
-    ``done`` closes the stream, which is why only the driver sends it.
+    Server -> client extras: `queued`, `unqueued`, `stop_ack`, and
+    `turn_end` (one turn finished; the stream stays open if another follows).
+    `done` closes the stream, which is why only the driver sends it.
     """
     await websocket.accept()
 
@@ -1753,8 +1747,7 @@ async def chat_socket(websocket: WebSocket) -> None:
             resolved: ModelPreset | None = None
             model_key: str | None = None
             if COMMANDS.match(message) is None:
-                # The session's own model wins over the app-wide default: two
-                # conversations may legitimately run on different models.
+                # The session's own model wins over the app-wide default.
                 model_key = payload.get("model") or meta.model or settings.active_model
                 resolved = await resolve_preset(model_key)
                 if resolved is None:
@@ -1784,8 +1777,7 @@ async def chat_socket(websocket: WebSocket) -> None:
                     continue
 
             if model_key and meta.model != model_key:
-                # Remember what this conversation answers with; the next turn
-                # (and the composer chip) reads it from here.
+                # Remember the answering model; the next turn and the composer chip read it.
                 meta.model = model_key
                 await save_meta(meta)
 
@@ -1828,10 +1820,10 @@ async def chat_socket(websocket: WebSocket) -> None:
 
                 One channel per turn: each keeps its own buffer, so a reconnect
                 replays only the turn that is still running and reads the
-                finished ones from ``history.jsonl``. A shared buffer would
+                finished ones from `history.jsonl`. A shared buffer would
                 replay turns that were already committed.
 
-                ``done`` is published here rather than by the turn, because the
+                `done` is published here rather than by the turn, because the
                 stream is not over until there is nothing left to run — and a
                 stopped turn must still close the stream, or the UI stays busy
                 forever.

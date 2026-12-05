@@ -36,7 +36,7 @@ def _build_skill_tools(context: Any):
 
 
 def _build_memory_tools(context: Any):
-    """Empty unless the preset asked for ``memory: session``."""
+    """Empty unless the preset asked for `memory: session`."""
     return build_memory_tools(context)
 
 
@@ -78,7 +78,7 @@ async def skills_plugin(ctx: PluginContext):
 
 
 async def memory_plugin(ctx: PluginContext):
-    """Per-session scratch directory, for presets that declare ``memory``."""
+    """Per-session scratch directory, for presets that declare `memory`."""
     ctx.tool(
         ToolSource(
             name="memory",

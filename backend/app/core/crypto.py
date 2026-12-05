@@ -1,7 +1,7 @@
 """Encryption at rest for provider credentials.
 
-The Fernet key ships with nothing: ``AMRITA_GO_SECRET`` wins, then the OS
-keyring, then ``secret.key`` beside the data (mode 0600, owner-only ACL on
+The Fernet key ships with nothing: `AMRITA_GO_SECRET` wins, then the OS
+keyring, then `secret.key` beside the data (mode 0600, owner-only ACL on
 Windows). The precedence is sticky — reading a different key later would make
 stored credentials undecryptable. A corrupt file is reported, never replaced.
 """
@@ -25,7 +25,7 @@ KEY_FILE = "secret.key"
 # Explicit key material (base64, 32 bytes). Intended for containers and CI.
 ENV_SECRET = "AMRITA_GO_SECRET"
 
-# Truthy skips the OS keyring and always uses ``secret.key``.
+# Truthy skips the OS keyring and always uses `secret.key`.
 ENV_NO_KEYRING = "AMRITA_GO_NO_KEYRING"
 
 # One keyring entry per data directory, so two installs do not share a key.
@@ -73,7 +73,7 @@ def _validate(key: bytes, origin: str) -> bytes:
 def _restrict_permissions(path: Path) -> None:
     """Make the key readable by this user only.
 
-    POSIX gets ``0600``. Windows ignores POSIX modes entirely, so it needs an
+    POSIX gets `0600`. Windows ignores POSIX modes entirely, so it needs an
     ACL edit; both are best-effort but a failure is logged, because a key file
     every local account can read is a real (if quiet) problem.
     """
@@ -114,7 +114,7 @@ def _read_key_file(path: Path) -> bytes:
 
 
 def _create_key_file(path: Path) -> bytes:
-    """Create ``secret.key`` with the key material, once, atomically.
+    """Create `secret.key` with the key material, once, atomically.
 
     The temporary file is created in the same directory so the publish step is
     atomic, and the restrictive mode is applied *before* anything is written.
@@ -152,7 +152,7 @@ def _create_key_file(path: Path) -> bytes:
 
 
 def _is_linux() -> bool:
-    """Linux, decided by the filesystem: only Linux mounts ``/proc/self``."""
+    """Linux, decided by the filesystem: only Linux mounts `/proc/self`."""
     return Path("/proc/self").is_dir()
 
 
@@ -168,7 +168,7 @@ def _has_desktop_session() -> bool:
 
 
 class _KeyringModule(Protocol):
-    """The two calls this module makes against the ``keyring`` package."""
+    """The two calls this module makes against the `keyring` package."""
 
     def get_password(self, service_name: str, username: str) -> str | None: ...
 
@@ -176,7 +176,7 @@ class _KeyringModule(Protocol):
 
 
 def _keyring_unusable_reason() -> str | None:
-    """Why the keyring cannot be used, or ``None`` when it can."""
+    """Why the keyring cannot be used, or `None` when it can."""
     if os.environ.get(ENV_NO_KEYRING, "").strip().lower() in {"1", "true", "yes", "on"}:
         return f"{ENV_NO_KEYRING} is set"
     if os.name == "nt":
@@ -317,7 +317,7 @@ def new_key() -> bytes:
 def store_key(data_dir: Path, key: bytes) -> KeyInfo:
     """Persist *key* where this data directory reads its key from.
 
-    Mirrors :func:`load_key`'s precedence: an existing ``secret.key`` wins over
+    Mirrors :func:`load_key`'s precedence: an existing `secret.key` wins over
     the keyring, so writing to the keyring while a stale file exists would leave
     the new key unused. A missing keyring entry falls back to the file.
     """
@@ -338,7 +338,7 @@ def store_key(data_dir: Path, key: bytes) -> KeyInfo:
 
 
 def backup_key(data_dir: Path, key: bytes) -> Path:
-    """Write *key* beside the data as ``secret.key.bak`` (mode 0600).
+    """Write *key* beside the data as `secret.key.bak` (mode 0600).
 
     Only used before a rotation, and only when the key already lives in a file:
     a backup of a keyring- or env-sourced key would put material on disk that

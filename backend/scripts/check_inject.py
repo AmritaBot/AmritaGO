@@ -1,10 +1,10 @@
 """Self-check for the prompt-injection layer.
 
-Run: ``uv run --no-sync python scripts/check_inject.py``
+Run: `uv run --no-sync python scripts/check_inject.py`
 
 Covers the parts that are pure logic — capability declaration, registration-time
 validation, and the single-slot semantics including the revoke races. The live
-stop path needs a model and is exercised by ``scripts/e2e_inject.py``.
+stop path needs a model and is exercised by `scripts/e2e_inject.py`.
 """
 
 from __future__ import annotations

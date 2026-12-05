@@ -39,9 +39,7 @@ class SessionMeta(BaseModel):
     agent: str | None = None
     # Use the global workspace when this session has no stored workspace.
     workspace: str | None = None
-    # Model key (``provider::model``) this session answers with. ``None``
-    # follows the app-wide default; picking a model in one session must not
-    # change what the other conversations are using.
+    # Model key this session answers with; `None` follows the app-wide default.
     model: str | None = None
     message_count: int = 0
     usage: UsageTotals = Field(default_factory=UsageTotals)
@@ -57,14 +55,14 @@ class SessionMeta(BaseModel):
 class HistoryEntry(BaseModel):
     """One visible chat bubble, plus the turn's steps in arrival order.
 
-    ``trace`` is the only place a turn's steps are stored. Thinking, text and
+    `trace` is the only place a turn's steps are stored. Thinking, text and
     tool calls alternate while the model works, and their order is the only
     thing that explains the result, so splitting them into a reasoning blob
     plus an event list would lose exactly that. Older files do split them
-    (``reasoning`` / ``events``); :meth:`_migrate_trace` folds those into one
-    timeline on read and the keys are no longer written. ``content`` still
+    (`reasoning` / `events`); :meth:`_migrate_trace` folds those into one
+    timeline on read and the keys are no longer written. `content` still
     holds the answer text alone (it is what the model is sent next turn); the
-    ``text`` steps in the timeline are the same text placed where it was said.
+    `text` steps in the timeline are the same text placed where it was said.
     """
 
     id: str = Field(default_factory=lambda: uuid.uuid4().hex)
@@ -82,17 +80,13 @@ class HistoryEntry(BaseModel):
     agent: str | None = None
     # Images pasted into the composer / long pastes stored as files.
     attachments: list[dict[str, Any]] = Field(default_factory=list)
-    # Where this prompt starts in ``context.json`` when the turn began.
-    # Editing a prompt rolls the model context back to this point; an index is
-    # exact, while matching on text is not (attachments change the stored
-    # content, and a folded context no longer contains the prompt at all).
-    # ``None`` on entries written before the field existed.
+    # Prompt index an edit rolls back to; `None` on entries predating the field.
     context_start: int | None = None
 
     @model_validator(mode="before")
     @classmethod
     def _migrate_trace(cls, data: Any) -> Any:
-        """Fold a legacy ``reasoning`` + ``events`` record into one timeline.
+        """Fold a legacy `reasoning` + `events` record into one timeline.
 
         The old split had no ordering information beyond "thinking came first",
         which is the best that data can support; new turns are stored in the
@@ -271,7 +265,7 @@ async def set_session_config(
 ) -> SessionMeta | None:
     """Point one session at a workspace and/or an agent.
 
-    ``None`` means "leave as is", so a client can set either field alone. The
+    `None` means "leave as is", so a client can set either field alone. The
     change applies to the next turn; a running turn keeps the copy it started
     with.
     """
@@ -332,9 +326,9 @@ async def branch_session(
 ) -> SessionMeta | None:
     """Fork a session into a new one.
 
-    ``index`` is a position in the visible transcript: everything before it is
-    copied, everything after is left behind. ``None`` clones the whole
-    conversation. ``entry_id`` names the bubble to fork at, and keeps it: the
+    `index` is a position in the visible transcript: everything before it is
+    copied, everything after is left behind. `None` clones the whole
+    conversation. `entry_id` names the bubble to fork at, and keeps it: the
     new session ends with that message.
 
     Forking at a *user* message is allowed on purpose. Consecutive user turns
@@ -343,7 +337,7 @@ async def branch_session(
     the model has replied.
 
     The copy's memory is rebuilt from the copied bubbles rather than sliced out
-    of the original ``MemoryModel``, because the memory also holds tool traffic
+    of the original `MemoryModel`, because the memory also holds tool traffic
     that the UI never showed — a branch should continue from exactly what the
     user can see.
     """
@@ -355,9 +349,7 @@ async def branch_session(
     if entry_id is not None:
         position = next((i for i, entry in enumerate(entries) if entry.id == entry_id), None)
         if position is None and entry_content is not None:
-            # A bubble the client drew optimistically carries a client-side id
-            # that never reached disk. Fall back to the last entry that says the
-            # same thing, in the same role.
+            # A client-side id never reached disk; fall back to the last same-role, same-text entry.
             wanted = entry_content.strip()
             for candidate in range(len(entries) - 1, -1, -1):
                 entry = entries[candidate]
@@ -390,8 +382,7 @@ async def branch_session(
         title=label,
         preset=source.preset,
         agent=source.agent,
-        # A branch continues the same work, in the same directory, with the
-        # same model: forking is not a reason to change how it answers.
+        # A branch keeps the same directory and model; forking changes nothing else.
         workspace=source.workspace,
         model=source.model,
         parent_id=source.id,
@@ -412,7 +403,7 @@ async def branch_session(
 
 
 async def branches_of(session_id: str) -> list[SessionMeta]:
-    """Sessions that were forked from ``session_id``, oldest first."""
+    """Sessions that were forked from `session_id`, oldest first."""
     children = [
         meta for meta in await list_sessions(include_archived=True) if meta.parent_id == session_id
     ]

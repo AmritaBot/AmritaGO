@@ -1,6 +1,6 @@
 """The turn timeline: stored in arrival order, migrated from the old split.
 
-Run with ``uv run --no-sync python scripts/check_trace.py``.
+Run with `uv run --no-sync python scripts/check_trace.py`.
 """
 
 from __future__ import annotations

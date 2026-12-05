@@ -2,10 +2,10 @@
 
 Two ways to end a turn, and the difference is *where* it ends.
 
-``graceful``
+`graceful`
     Suspend the interpreter at a suspend point the workflow declared, so the
     run stops between two model rounds instead of inside one. The producer is
-    parked — ``SuspendObjectStream.wait_to_suspend`` blocks until the
+    parked — `SuspendObjectStream.wait_to_suspend` blocks until the
     interpreter actually reaches the point — so "the turn has stopped" is a
     fact rather than a guess, and nothing is thrown away: the workflow still
     runs its normal wind-down and commits the context.
@@ -15,12 +15,12 @@ Two ways to end a turn, and the difference is *where* it ends.
     of *this session* are cancelled: the round then finishes on its own and the
     loop parks normally, which is what keeps the context intact.
 
-``immediate``
+`immediate`
     Cancel the turn task. Works for every workflow, including the ones that
     declare no suspend point, at the price of cutting whatever was in flight.
 
 Which one runs is decided by the workflow. A declared suspend point is
-preferred and ``immediate`` is the fallback, so a workflow with no safe point
+preferred and `immediate` is the fallback, so a workflow with no safe point
 cannot pretend to have one: the capability is part of the workflow spec, and
 the registry refuses to install a spec that names a point its graph does not
 have.
@@ -55,7 +55,7 @@ from app.runtime.tool_gate import TOOLS
 # Escalate a graceful stop to immediate after this wait if no suspend point is reached.
 DEFAULT_GRACEFUL_TIMEOUT = 10.0
 
-# Handed to the model when a call is cut short; ``tool_gate`` already prefixes "已取消".
+# Handed to the model when a call is cut short; `tool_gate` already prefixes "已取消".
 GRACEFUL_TOOL_NOTICE = (
     "用户要求本轮在下一个安全点结束，正在执行的工具调用被中断。"
     "请基于已有信息继续，不要重复这项工作。"
@@ -65,8 +65,8 @@ GRACEFUL_TOOL_NOTICE = (
 class StopMode(str, Enum):
     """How a turn should end.
 
-    ``str``-valued (rather than 3.11's ``StrEnum``) because the backend still
-    runs on 3.10; use ``.value`` when it has to leave Python.
+    `str`-valued (rather than 3.11's `StrEnum`) because the backend still
+    runs on 3.10; use `.value` when it has to leave Python.
     """
 
     IMMEDIATE = "immediate"
@@ -77,9 +77,9 @@ class StopMode(str, Enum):
 class InjectSpec:
     """Which suspend points a workflow offers, and for which stop modes.
 
-    ``points`` maps a node tag to the modes that may use it. The default (no
+    `points` maps a node tag to the modes that may use it. The default (no
     points) means "this workflow cannot be stopped gracefully" — which is the
-    honest answer for a single-round pipeline such as ``chat``.
+    honest answer for a single-round pipeline such as `chat`.
     """
 
     points: Mapping[str, frozenset[StopMode]] = MappingProxyType({})
@@ -137,7 +137,7 @@ class RevokeStatus(str, Enum):
     REVOKED = "revoked"
     # The handle was never queued, or was already revoked.
     NOT_FOUND = "not_found"
-    # The next turn already took it; only ``message_edit`` can change it now.
+    # The next turn already took it; only `message_edit` can change it now.
     TOO_LATE = "too_late"
 
 
@@ -199,7 +199,7 @@ class PromptSlot:
         """Atomically remove and return the pending prompt.
 
         This is the linearization point: whoever wins this lock decides whether
-        a concurrent ``revoke`` succeeds, so a revoked prompt can never start a
+        a concurrent `revoke` succeeds, so a revoked prompt can never start a
         turn and a started turn can never be revoked.
         """
         async with self._lock:
@@ -268,10 +268,10 @@ class PromptInjectAPI(Protocol):
 
 
 class TurnInjector:
-    """``PromptInjectAPI`` bound to one live channel.
+    """`PromptInjectAPI` bound to one live channel.
 
     The channel, not the session, owns the stream: each turn builds a fresh
-    ``ChatObject`` and therefore a fresh ``SuspendObjectStream``, so a suspend
+    `ChatObject` and therefore a fresh `SuspendObjectStream`, so a suspend
     signal can only ever reach the turn it was armed on.
     """
 
@@ -388,7 +388,7 @@ class TurnInjector:
         return await self._immediate(reason="graceful_timeout")
 
     def _arm(self, stream: SuspendObjectStream[Any], tags: tuple[str, ...]) -> asyncio.Task[None]:
-        """Ask the producer to stop at one of ``tags`` and keep the wait reachable."""
+        """Ask the producer to stop at one of `tags` and keep the wait reachable."""
         waiter = asyncio.create_task(stream.wait_to_suspend(*tags, timeout=self._timeout))
         self._waiter = waiter
         return waiter

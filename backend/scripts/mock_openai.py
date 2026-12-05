@@ -1,14 +1,14 @@
 """Minimal OpenAI-compatible stub for local end-to-end tests.
 
-Serves ``POST /v1/chat/completions`` for both streaming and non-streaming
+Serves `POST /v1/chat/completions` for both streaming and non-streaming
 callers, so the real AmritaCore OpenAI adapter can be exercised without a
 provider key.
 
     .venv/Scripts/python.exe scripts/mock_openai.py        # port 8099
 
-Then point a preset at ``http://127.0.0.1:8099/v1`` with any api_key.
+Then point a preset at `http://127.0.0.1:8099/v1` with any api_key.
 
-Set ``MOCK_CHUNK_DELAY`` (seconds) to slow the stream down; the reconnect test
+Set `MOCK_CHUNK_DELAY` (seconds) to slow the stream down; the reconnect test
 needs a provider that is still producing output when the socket drops.
 """
 

@@ -1,10 +1,10 @@
 """Capture the provider error that a preset fallback swallowed.
 
-AmritaCore's ``call_completion`` retries against other presets and raises
-``FallbackFailed`` while handling the real provider error, so the original
+AmritaCore's `call_completion` retries against other presets and raises
+`FallbackFailed` while handling the real provider error, so the original
 status code and body survive only in the exception chain. One
-``PRESET_FALLBACK`` matcher records ``exc_info`` into a turn-scoped context
-variable; it never touches ``ctx.preset``, so fallback behaviour is unchanged.
+`PRESET_FALLBACK` matcher records `exc_info` into a turn-scoped context
+variable; it never touches `ctx.preset`, so fallback behaviour is unchanged.
 """
 
 from __future__ import annotations

@@ -4,11 +4,11 @@ A probe must run with the credentials the store holds, never with a key the
 browser sends: a plaintext token in the request body is a token in the network
 tab and in any log between. This checks both halves.
 
-* ``probe_models`` against a local endpoint that demands a bearer token and a
+* `probe_models` against a local endpoint that demands a bearer token and a
   project header, which is what a gateway with extra headers looks like: an
   empty key is rejected, the stored key alone gets past the first check but not
   the second, and stored extra headers make the third call succeed.
-* The endpoint contract: ``ProbePayload`` names a saved provider and carries no
+* The endpoint contract: `ProbePayload` names a saved provider and carries no
   key field, and probing a provider that is not stored is a 404.
 """
 
@@ -22,7 +22,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-# Set store and secret environment variables before importing ``app.main``.
+# Set store and secret environment variables before importing `app.main`.
 os.environ.setdefault("AMRITA_GO_DATA", tempfile.mkdtemp(prefix="amrita-probe-"))
 from cryptography.fernet import Fernet
 

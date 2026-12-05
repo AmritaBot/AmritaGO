@@ -2,7 +2,7 @@
  * Application version, shown next to the brand mark.
  *
  * The installed Python distribution owns the number: the backend reports it
- * once at startup and this module caches the answer. ``package.json`` stays as
+ * once at startup and this module caches the answer. `package.json` stays as
  * the offline fallback, so a failed request never renders an empty badge.
  */
 import pkg from "../../package.json";

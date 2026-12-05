@@ -17,8 +17,8 @@
  *  - HTML/XML is tagged by its own scanner (tags vs text), because the
  *    generic keyword approach would highlight every attribute name.
  *
- * Rendering goes through ``className`` values mapped in ``styles.css``
- * (``.tok-kw`` …), so colours follow the theme instead of being baked in.
+ * Rendering goes through `className` values mapped in `styles.css`
+ * (`.tok-kw` …), so colours follow the theme instead of being baked in.
  */
 
 export type TokenKind =
@@ -313,7 +313,7 @@ function scanScript(code: string, keywords: Set<string>): Token[] {
 
     const lineComment = /^(\/\/|#(?![!{])).*/.exec(rest);
     if (lineComment && (char === "/" || char === "#")) {
-      // ``#!`` shebang and ``#{`` interpolation are not comments.
+      // `#!` shebang and `#{` interpolation are not comments.
       push(out, "comment", lineComment[0]);
       index += lineComment[0].length;
       continue;
@@ -463,7 +463,7 @@ function scanCss(code: string): Token[] {
   return refined;
 }
 
-/** Tokenize one block. The concatenation of ``text`` equals ``code``. */
+/** Tokenize one block. The concatenation of `text` equals `code`. */
 export function highlight(code: string, language: string): Token[] {
   const kind = family(language);
   if (kind === "none") return [{ kind: "plain", text: code }];

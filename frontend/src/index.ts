@@ -25,7 +25,7 @@ const bridges = new Map<
   WebSocket
 >();
 
-/** Cached dev build: ``{ html, builtAt }``. */
+/** Cached dev build: `{ html, builtAt }`. */
 let devBuild: { html: string; builtAt: number } | null = null;
 /** Single in-flight build; concurrent requests await the same promise. */
 let building: Promise<Response> | null = null;
@@ -58,7 +58,7 @@ function bridge(ws: import("bun").ServerWebSocket<UpgradeData>) {
     closeQuietly(ws, event.code || 1000, event.reason);
   });
   backend.addEventListener("error", () => {
-    // ``close`` follows immediately; nothing to log beyond the reason.
+    // `close` follows immediately; nothing to log beyond the reason.
   });
 }
 
@@ -191,7 +191,7 @@ async function buildOnce(): Promise<Response> {
 }
 
 /**
- * Mirror the brand images into ``.dev-build`` so ``/assets/brand/*.png``
+ * Mirror the brand images into `.dev-build` so `/assets/brand/*.png`
  * resolves identically here and in the production build.
  */
 async function copyBrand() {

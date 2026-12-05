@@ -4,8 +4,8 @@
 :class:`~.stream_hub.StreamChannel` that the WebSocket handler drains, so a
 dropped connection cannot fail a run and reconnecting replays the buffer.
 
-Event ``type`` values: ``start``, ``delta``, ``reasoning``, ``meta``,
-``error``, ``done``.
+Event `type` values: `start`, `delta`, `reasoning`, `meta`,
+`error`, `done`.
 """
 
 from __future__ import annotations
@@ -63,7 +63,7 @@ from app.runtime.workflows import DEFAULT_WORKFLOW, WORKFLOWS
 
 
 class _RetryEventMetadata(MessageMetadataPayloadSystem, total=False):
-    """A retry notice; ``attempt`` is what the UI shows next to it."""
+    """A retry notice; `attempt` is what the UI shows next to it."""
 
     attempt: int
 
@@ -82,7 +82,7 @@ class TurnDraft:
     workflow: str = ""
     trace: list[dict[str, Any]] = field(default_factory=list)
     answer: list[str] = field(default_factory=list)
-    # Where each step's narration ends in ``answer``; the rest is the answer.
+    # Where each step's narration ends in `answer`; the rest is the answer.
     sections: list[dict[str, Any]] = field(default_factory=list)
     # Step that was running when the current section started.
     current_step: str = ""
@@ -95,11 +95,11 @@ class TurnDraft:
     last_delta_at: float | None = None
     # History entry the client should rename its assistant bubble to.
     entry_id: str | None = None
-    # The assistant entry is already in ``history.jsonl``.
+    # The assistant entry is already in `history.jsonl`.
     history_written: bool = False
-    # The turn's messages are already in ``context.json``.
+    # The turn's messages are already in `context.json`.
     context_written: bool = False
-    # The run reached its normal end, ``COMMIT_MEMORY`` included.
+    # The run reached its normal end, `COMMIT_MEMORY` included.
     committed: bool = False
     # Ended by a user stop rather than by the model finishing.
     stopped: bool = False
@@ -160,7 +160,7 @@ async def _commit_interrupted(
 ) -> None:
     """Write a stopped turn into the context file.
 
-    ``COMMIT_MEMORY`` never runs for a cancelled turn, so the next turn would
+    `COMMIT_MEMORY` never runs for a cancelled turn, so the next turn would
     start without the message that was just sent — and, worse, without the
     answer that was already streamed to the user. The transcript and the
     context have to agree, so both are written here.
@@ -196,9 +196,9 @@ async def _commit_failed(
 ) -> bool:
     """Keep what a failed turn already did, so the next one does not start over.
 
-    ``COMMIT_MEMORY`` is skipped when the run raises, so without this the
+    `COMMIT_MEMORY` is skipped when the run raises, so without this the
     finished tool rounds vanish from the context and the next turn repeats the
-    same probing (AmritaBot's ``_commit_partial_progress`` keeps its snapshot
+    same probing (AmritaBot's `_commit_partial_progress` keeps its snapshot
     for the same reason). Only the prompt and the tool pairs are written: the
     half-finished answer the user saw is in the transcript, but as context it
     would read as something the model said.
@@ -246,20 +246,20 @@ async def _commit_failed(
 
 
 def _pairs(messages: list[Any]) -> list[tuple[Any, Any]]:
-    """Group ``assistant(tool_calls)`` + ``tool`` messages rebuilt from a trace."""
+    """Group `assistant(tool_calls)` + `tool` messages rebuilt from a trace."""
     return [(messages[index], messages[index + 1]) for index in range(0, len(messages) - 1, 2)]
 
 
 def _tool_exchanges(trace: list[dict[str, Any]]) -> list[Any]:
     """Rebuild the finished tool rounds of a cut-off turn.
 
-    An immediate stop closes the generator before ``COMMIT_MEMORY``, so every
+    An immediate stop closes the generator before `COMMIT_MEMORY`, so every
     result the turn collected would be dropped and the next turn would start
     the same probing over again — the exact opposite of what the user asked for
     when they interrupted to *add* information. The transcript already holds
-    them, so they are replayed in the shape ``COMMIT_MEMORY`` would have
-    written: an ``assistant`` message carrying ``tool_calls`` followed by the
-    matching ``tool`` result (providers reject an orphaned tool message).
+    them, so they are replayed in the shape `COMMIT_MEMORY` would have
+    written: an `assistant` message carrying `tool_calls` followed by the
+    matching `tool` result (providers reject an orphaned tool message).
 
     A call with no result never returned; inventing one would put words in the
     model's mouth, so it is skipped and the next turn knows nothing about it.
@@ -396,7 +396,7 @@ def _serialize_meta(item: MessageWithMetadata) -> dict[str, Any]:
 
 
 def _is_reasoning(metadata: dict[str, Any]) -> bool:
-    # Both adapters spell reasoning differently: ``type`` vs ``extra_type``.
+    # Both adapters spell reasoning differently: `type` vs `extra_type`.
     return (
         metadata.get("type") == "reasoning_chunk" or metadata.get("extra_type") == "reasoning_chunk"
     )
@@ -407,7 +407,7 @@ def _is_step(metadata: dict[str, Any]) -> bool:
 
 
 def _step_name(metadata: dict[str, Any]) -> str:
-    """The step's own name (``decompose``, ``intro``, …), for labelling."""
+    """The step's own name (`decompose`, `intro`, …), for labelling."""
     return str(metadata.get("extra_type") or "")
 
 
@@ -429,10 +429,10 @@ def _needs_break(answer: str, text: str) -> bool:
 
 
 def _title_of(prompt: str) -> str:
-    """A session title from the first non-blank line, or ``""``.
+    """A session title from the first non-blank line, or `""`.
 
-    An image-only prompt has no text at all: taking ``splitlines()[0]`` on it
-    raised ``IndexError`` after the answer was already committed, so the turn
+    An image-only prompt has no text at all: taking `splitlines()[0]` on it
+    raised `IndexError` after the answer was already committed, so the turn
     ended with a traceback instead of its usage summary.
     """
     for line in prompt.splitlines():
@@ -445,8 +445,8 @@ def _title_of(prompt: str) -> str:
 def _error_text(exc: BaseException) -> str:
     """The failure plus every cause behind it.
 
-    AmritaCore's preset fallback raises ``FallbackFailed("No preset fallback
-    available, exiting!")`` while handling the real provider error. Reporting
+    AmritaCore's preset fallback raises `FallbackFailed("No preset fallback
+    available, exiting!")` while handling the real provider error. Reporting
     only the outer message hides the status code and the provider's body, which
     is exactly what a user needs to diagnose a wrong key or a bad model id, so
     the implicit chained exceptions are appended. When the chain does carry a
@@ -481,7 +481,7 @@ def _error_text(exc: BaseException) -> str:
 
 
 def _plain(text: str) -> str:
-    """``FallbackFailed(*value)`` keeps its argument as a tuple: ``('msg',)``."""
+    """`FallbackFailed(*value)` keeps its argument as a tuple: `('msg',)`."""
     if text.startswith("('") and text.endswith("',)"):
         return text[2:-3]
     return text
@@ -490,11 +490,11 @@ def _plain(text: str) -> str:
 def _compaction_plan(
     memory: MemoryModel, config: AmritaConfig, preset: ModelPreset
 ) -> tuple[int, int] | None:
-    """``(folded, kept)`` when this turn will fold history, else ``None``.
+    """`(folded, kept)` when this turn will fold history, else `None`.
 
     Asked of the same :class:`ContextCompactor` the workflow builds, with the
     same per-run config, so the notice cannot disagree with what actually
-    happens: if the predicate fires here, ``MANAGE_CONTEXT`` is about to run.
+    happens: if the predicate fires here, `MANAGE_CONTEXT` is about to run.
     """
     compactor = ContextCompactor(config=config, preset=preset)
     if not compactor.should_compact(memory):
@@ -512,7 +512,7 @@ def _compaction_outcome(
 ) -> dict[str, Any]:
     """The notice that says what the fold actually did.
 
-    The predicate only says a fold was *due*; ``fold`` returns ``None`` when the
+    The predicate only says a fold was *due*; `fold` returns `None` when the
     summarizer produced nothing, and history is then left untouched. Reporting
     the two cases differently is the difference between a status line and a
     guess.
@@ -549,10 +549,10 @@ def _preset_for_agent(preset: ModelPreset, agent: AgentPreset | None) -> ModelPr
     """Apply the mode's thinking switch to the model preset.
 
     "The model can think" is not "this mode should think": a reasoning channel
-    costs tokens and forces ``tool_choice`` down to ``auto``, which some modes
-    must keep. ``None`` leaves the model's own setting alone, ``False`` sends no
+    costs tokens and forces `tool_choice` down to `auto`, which some modes
+    must keep. `None` leaves the model's own setting alone, `False` sends no
     thinking block at all — including the effort key, or the request would still
-    ask for reasoning — and ``True`` asks for the channel even when the model
+    ask for reasoning — and `True` asks for the channel even when the model
     entry does not, because the mode was set that way on purpose.
     """
     if agent is None or agent.thinking is None:
@@ -584,8 +584,7 @@ async def _iter_events(
 ) -> AsyncGenerator[dict[str, Any], None]:
     fallback_watch.start_turn()
 
-    # The mode's thinking switch wins over the model entry, so compaction and
-    # the request itself see the same preset.
+    # The mode's thinking switch wins over the model entry, for compaction and the request alike.
     preset = _preset_for_agent(preset, agent)
     catalog = await CapabilityCatalog.collect(
         settings, agent, requested_access=requested_access, session_id=session_id
@@ -654,7 +653,7 @@ async def _iter_events(
         config=run_config,
         train_template=agent.resolved_template() if agent else DEFAULT_TEMPLATE,
         agent_strategy=workflow.strategy,
-        # ``None`` keeps AmritaCore's default graph; the step workflow passes its own.
+        # `None` keeps AmritaCore's default graph; the step workflow passes its own.
         workflow=workflow.pipeline,
         backend=BackendSlots(
             SessionAbilityBackend(preset, catalog),
@@ -756,7 +755,7 @@ async def _iter_events(
                     last_rounds = rounds
                     yield {"type": "usage", "usage": _live_usage(billing.records)}
                     if fold_plan is not None and not compaction_reported:
-                        # The first request follows ``MANAGE_CONTEXT``, confirming the fold.
+                        # The first request follows `MANAGE_CONTEXT`, confirming the fold.
                         compaction_reported = True
                         yield announce_compaction()
                 continue
@@ -783,8 +782,7 @@ async def _iter_events(
             trace_text(trace, text)
             yield {"type": "delta", "text": text}
 
-    # A failure that left the agent loop surfaces only here, in the chat task;
-    # the consumer generator just sees the end of the stream.
+    # A failure that left the agent loop surfaces only here, not in the consumer generator.
     await chat
 
     if fold_plan is not None and not compaction_reported:
@@ -829,8 +827,7 @@ async def _iter_events(
             workflow=workflow.name,
             agent=agent_name,
         )
-        # Publish the id so the bubble the client drew can adopt it; a fork
-        # from that bubble is otherwise addressed to an id nobody stored.
+        # Publish the id so the client's bubble can adopt it and a fork can address it.
         draft.entry_id = entry.id
         await append_history(session_id, entry)
         draft.history_written = True
@@ -883,7 +880,7 @@ async def _run_command(
 
     Not a plugin hook and not an agent run: no preset, no tools, no budget. The
     user message is already in history, and whatever the handler emits becomes
-    this turn's assistant entry — so ``/compact`` survives a reload as a step
+    this turn's assistant entry — so `/compact` survives a reload as a step
     in the transcript rather than a notice that scrolled away.
     """
     spec = COMMANDS.require(match.name)
@@ -996,7 +993,7 @@ async def run_turn(
     attachments: list[dict[str, Any]] | None = None,
     requested_access: str | None = None,
 ) -> None:
-    """Execute one turn, publishing every event into ``channel``.
+    """Execute one turn, publishing every event into `channel`.
 
     Nothing in here depends on a live socket: a browser that navigates away
     mid-answer only stops reading. Reconnect and the buffer replays. Plugin
@@ -1035,9 +1032,7 @@ async def run_turn(
         role="user",
         content=user_input,
         attachments=list(attachments or []),
-        # Where this prompt sits in the model context. An edit rolls back to
-        # this index; hunting for matching text instead can cut the wrong
-        # message once the context has been folded.
+        # Prompt index an edit rolls back to; text matching could cut the wrong message.
         context_start=len((await load_context(session_id)).messages),
     )
     await append_history(session_id, user_entry)
@@ -1056,8 +1051,7 @@ async def run_turn(
             channel=channel,
         ):
             if event["type"] == "start":
-                # The prompt is on disk now; tell the client its real id so the
-                # bubble it drew optimistically can stop being a local guess.
+                # The prompt is on disk; hand the client its real id for the optimistic bubble.
                 event = {**event, "entry_id": user_entry.id}
             if event["type"] == "error":
                 error = str(event.get("message"))
@@ -1076,8 +1070,7 @@ async def run_turn(
         cause = fallback_watch.describe()
         if cause and cause not in error:
             error = f"{error}\n起因：{cause}"
-        # Keep the turn's finished tool rounds for the next turn instead of
-        # dropping them with the run; the transcript gets the failure itself.
+        # Keep the finished tool rounds for the next turn; the transcript gets the failure.
         saved = await _commit_failed(draft, user_input, attachments)
         if draft.trace or draft.answer_text:
             draft.settle_sections()

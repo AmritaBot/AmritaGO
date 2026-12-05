@@ -27,7 +27,7 @@ def _atomic_write_sync(path: Path, payload: str) -> None:
 def read_json_sync(path: Path, default: Any = None) -> Any:
     if not path.exists():
         return default
-    # ``utf-8-sig`` tolerates the BOM that hand-edited files often carry.
+    # `utf-8-sig` tolerates the BOM that hand-edited files often carry.
     with path.open("r", encoding="utf-8-sig") as fh:
         return json.load(fh)
 

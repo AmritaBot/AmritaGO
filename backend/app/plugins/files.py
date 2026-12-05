@@ -1,8 +1,8 @@
 """Workspace file IO tools.
 
 Read, write, list and search, confined to the active workspace by the same rule
-the shell uses. Four separate tools rather than one ``file`` tool with an
-``op``: an absent ``file_write`` is a clearer read-only signal than a runtime
+the shell uses. Four separate tools rather than one `file` tool with an
+`op`: an absent `file_write` is a clearer read-only signal than a runtime
 failure.
 """
 
@@ -76,7 +76,7 @@ def _root(context: Any) -> Path:
 
 
 def _resolve(root: Path, requested: str | None, allow_outside: bool) -> Path:
-    """Resolve ``requested`` against the workspace, refusing to escape it."""
+    """Resolve `requested` against the workspace, refusing to escape it."""
     value = (requested or "").strip() or "."
     candidate = Path(value).expanduser()
     base = candidate if candidate.is_absolute() else root / candidate
@@ -95,7 +95,7 @@ def _resolve(root: Path, requested: str | None, allow_outside: bool) -> Path:
 async def _config() -> FileConfig:
     """Read the plugin config at call time.
 
-    Tool factories are sync (``ToolSource.build``), so the config — which is
+    Tool factories are sync (`ToolSource.build`), so the config — which is
     loaded from disk and can be edited between turns — is read here instead of
     being baked in when the pool is assembled.
     """
@@ -323,9 +323,9 @@ def _search_tool() -> ToolData:
 
 
 def _build(_context: Any) -> list[ToolData]:
-    """All four tools; ``file_write`` is dropped by the access-mode filter.
+    """All four tools; `file_write` is dropped by the access-mode filter.
 
-    Returning it here rather than gating it on ``access_mode`` keeps this
+    Returning it here rather than gating it on `access_mode` keeps this
     function independent of the run — the catalog needs to *list* every tool,
     including the one a read-only run will not get.
     """

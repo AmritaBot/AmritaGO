@@ -1,7 +1,7 @@
 """Per-plugin settings, declared by the plugin and rendered by the web UI.
 
 A plugin declares a Pydantic model; the runtime stores values under
-``~/.amrita/plugin_configs/<plugin>.json``. The form comes from the model, so
+`~/.amrita/plugin_configs/<plugin>.json`. The form comes from the model, so
 adding a field needs no frontend change, and values are validated on save.
 """
 
@@ -184,8 +184,8 @@ def content_hash(values: dict[str, Any]) -> str:
 def canonical(model: BaseModel) -> dict[str, Any]:
     """Flatten a validated model into the form the hash is computed from.
 
-    ``mode="json"`` is load-bearing, not cosmetic: Python mode dumps an ``int``
-    default as ``180`` while JSON mode writes ``180.0``, so hashing the two
+    `mode="json"` is load-bearing, not cosmetic: Python mode dumps an `int`
+    default as `180` while JSON mode writes `180.0`, so hashing the two
     produces different digests. :meth:`PluginConfigStore.save_model` and
     :func:`describe_plugin` must agree exactly, or the optimistic-concurrency
     check rejects every save with a 409 no matter what the user changed.

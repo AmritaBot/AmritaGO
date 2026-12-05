@@ -1,4 +1,4 @@
-"""Self-check for the ``processing_message`` guidance.
+"""Self-check for the `processing_message` guidance.
 
 Core's own tool description ("not for general completion") reads to a model
 like permission to wrap up, so a turn can end on a progress note and the answer

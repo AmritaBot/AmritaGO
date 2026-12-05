@@ -11,7 +11,7 @@ import { cn } from "@/lib/utils";
 function Checkbox({
   className,
   indeterminate = false,
-  // Pulled out so the spread below cannot put ``false`` back over "indeterminate".
+  // Pulled out so the spread below cannot put `false` back over "indeterminate".
   checked,
   ...props
 }: React.ComponentProps<typeof CheckboxPrimitive.Root> & {
@@ -22,7 +22,7 @@ function Checkbox({
       data-slot="checkbox"
       checked={indeterminate ? "indeterminate" : checked}
       className={cn(
-        "peer size-4 shrink-0 rounded-[4px] border border-input shadow-xs transition-shadow outline-none",
+        "peer size-4 shrink-0 rounded-lg border border-input shadow-xs transition-shadow outline-none",
         "focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/40",
         "disabled:cursor-not-allowed disabled:opacity-50",
         "data-[state=checked]:border-primary data-[state=checked]:bg-primary data-[state=checked]:text-primary-foreground",

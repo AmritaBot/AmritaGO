@@ -110,11 +110,11 @@ const highlight = HighlightStyle.define([
 /**
  * The editor's colours, taken from the app's theme variables.
  *
- * ``dark`` is not cosmetic here: CodeMirror derives its base palette (selection
+ * `dark` is not cosmetic here: CodeMirror derives its base palette (selection
  * layer, caret, panels) from the theme type, and a light-typed theme inside a
- * dark page is exactly the white slab this used to render. The ``@uiw`` wrapper
+ * dark page is exactly the white slab this used to render. The `@uiw` wrapper
  * also injects its own light theme unless told not to, so it is passed
- * ``theme="none"`` and everything visual comes from here.
+ * `theme="none"` and everything visual comes from here.
  */
 function editorTheme(dark: boolean) {
   return EditorView.theme(
@@ -209,7 +209,7 @@ export function PresetEditor({
         value={value}
         onChange={onChange}
         extensions={extensions}
-        // ``none`` disables the wrapper's built-in light theme; see editorTheme.
+        // `none` disables the wrapper's built-in light theme; see editorTheme.
         theme="none"
         height="100%"
         // Fill the flex container so long presets remain scrollable.
