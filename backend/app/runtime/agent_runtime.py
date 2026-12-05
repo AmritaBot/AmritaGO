@@ -662,8 +662,6 @@ async def _iter_events(
             billing,
         ),
         backend_options=DatabackendOptions(skip_mcp_fetch=False, skip_tools_fetch=False),
-        # A request failure must leave the agent loop; otherwise Core swallows
-        # it, rolls the context back and answers without tools.
         exception_ignored=EXCEPTION_IGNORED,
         middleware=retry_middleware,
     )
@@ -785,10 +783,8 @@ async def _iter_events(
             trace_text(trace, text)
             yield {"type": "delta", "text": text}
 
-    # The consumer generator only sees the end-of-stream marker; a failure
-    # that left the agent loop (``exception_ignored``) lives in the chat task.
-    # Waiting here turns it into an exception for ``run_turn`` before anything
-    # below writes a turn that looks finished.
+    # A failure that left the agent loop surfaces only here, in the chat task;
+    # the consumer generator just sees the end of the stream.
     await chat
 
     if fold_plan is not None and not compaction_reported:

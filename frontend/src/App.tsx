@@ -256,11 +256,10 @@ export default function App() {
    */
   const createSession = async (workspace?: string | null) => {
     const current = sessions.find((session) => session.id === activeId);
-    const target = workspace ?? current?.workspace ?? activeWorkspace ?? undefined;
-    // "New session" while already sitting in an empty one for that workspace
-    // would only stack empty conversations; just stay on (or open) that one.
-    // A session without a stored workspace lives in the default one, the
-    // same directory ``target`` resolves to when nothing was passed.
+    const target =
+      workspace ?? current?.workspace ?? activeWorkspace ?? undefined;
+    // Already in an empty session for this workspace: reuse it instead of
+    // stacking another. A null workspace means the default one.
     const defaultPath = activeWorkspace ?? workspaces[0]?.path ?? null;
     const where = (path: string | null | undefined) => path ?? defaultPath;
     const reusable = sessions.find(
@@ -318,7 +317,9 @@ export default function App() {
   const archiveSessions = async (ids: string[]) => {
     const result = await api.archiveSessions(ids);
     const archivedNow = new Map(result.sessions.map((meta) => [meta.id, meta]));
-    setSessions((prev) => prev.filter((session) => !archivedNow.has(session.id)));
+    setSessions((prev) =>
+      prev.filter((session) => !archivedNow.has(session.id)),
+    );
     setArchived((prev) => [
       ...result.sessions,
       ...prev.filter((session) => !archivedNow.has(session.id)),

@@ -5,12 +5,8 @@ import * as CheckboxPrimitive from "@radix-ui/react-checkbox";
 import { cn } from "@/lib/utils";
 
 /**
- * shadcn checkbox: a Radix root with a drawn indicator.
- *
- * Three states matter here — the tool tree and the session list both select
- * per group, and "some of this group" has to look different from "all" and
- * "none". A native input cannot style its indeterminate mark, so the mark is
- * drawn: a check for all, a dash for some.
+ * shadcn checkbox with a drawn indicator: a native input cannot style its
+ * indeterminate mark, so "some" gets a dash and "all" a check.
  */
 function Checkbox({
   className,

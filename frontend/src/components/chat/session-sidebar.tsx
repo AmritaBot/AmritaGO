@@ -167,8 +167,7 @@ function SessionRow({
         />
       ) : (
         <div
-          // Absolutely placed and hover-only, so the token count keeps the full
-          // row width; the count itself fades out while these buttons are shown.
+          // Absolutely placed so the tok count keeps the full row width.
           className={cn(
             "pointer-events-none absolute top-1/2 right-0 flex -translate-y-1/2 items-center gap-0.5",
             "opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100",
@@ -345,8 +344,8 @@ export function SessionSidebar({
   const [collapsed, setCollapsed] = useState<string[]>([]);
   // Multi-select mode: rows grow checkboxes only while this is on.
   const [selecting, setSelecting] = useState(false);
-  // Ticked sessions. Live and archived selections are mutually exclusive, so
-  // the bulk bar never offers "archive" and "delete" at the same time.
+  // Live and archived selections are mutually exclusive, so the bulk bar
+  // never offers "archive" and "delete" at the same time.
   const [selected, setSelected] = useState<{
     live: string[];
     archived: string[];

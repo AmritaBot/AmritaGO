@@ -4,12 +4,7 @@ import type { StreamEvent } from "@/lib/api";
 
 const STORAGE_KEY = "amrita:mock-stream";
 
-/**
- * The workflow title a fake turn reports.
- *
- * Exported because the footer badge has to tell a fabricated run from a real
- * one, and the title is the only part of the `start` event that says so.
- */
+/** Exported so the footer badge can tell a fabricated run from a real one. */
 export const MOCK_WORKFLOW_TITLE = "前端测试模式";
 
 export function isMockMode(): boolean {
@@ -46,12 +41,8 @@ const POST_TOOL_REASONING = [
 const MOCK_CONFIRM_PREFIX = "mock-confirm-";
 
 /**
- * Does the prompt ask for the audit demo?
- *
- * The confirmation dialog blocks a real turn server-side, so without this the
- * component could only be seen by triggering a real destructive command. In
- * mock mode the same dialog is driven by a fabricated request and answered
- * in-browser, which is exactly what test mode is for.
+ * Audit demo. The confirmation dialog blocks a real turn server-side, so in
+ * mock mode it is driven by a fabricated request and answered in-browser.
  */
 export function wantsAuditDemo(prompt: string): boolean {
   return /审批|确认|audit|confirm/i.test(prompt);
@@ -62,37 +53,21 @@ export function isMockConfirm(requestId: string): boolean {
 }
 
 /**
- * Does the prompt ask for the parallel-approval demo?
- *
- * Parallel tool calls park the turn more than once at a time, which is where
- * the dialog used to lose requests: one slot, last one wins. This demo parks two
- * so the list — and answering them independently — can be checked without a
- * real shell.
+ * Parallel-approval demo: two parked calls, where the dialog used to keep
+ * only the last request.
  */
 export function wantsParallelAuditDemo(prompt: string): boolean {
   return /并行|parallel|多个审批|同时审批/i.test(prompt);
 }
 
-/**
- * Does the prompt ask for the interleaved narration demo?
- *
- * Text the model writes *between* tool calls is process narration, and the
- * bubble folds it into the execution block next to the tool rows. The default
- * mock turn already does this once; this demo runs three tool rounds with a
- * paragraph after each, so the folded block has enough to scroll.
- */
+/** Interleaved-narration demo: three tool rounds with a paragraph after each. */
 export function wantsInterleavedDemo(prompt: string): boolean {
   return /交错|中间消息|interleave/i.test(prompt);
 }
 
 /**
- * Does the prompt ask for the request-failure demo?
- *
- * A model request that fails is retried from the crashed request (the tool
- * rounds already done stay), and when the retries run out the turn ends in an
- * error with its progress saved. Nothing here is a real request: the two retry
- * notices and the final error are scripted, so the folded process block and the
- * failure banner can be checked without a provider.
+ * Request-failure demo: two scripted retry notices, then a final error, so
+ * the folded process block and the failure banner can be checked offline.
  */
 export function wantsRetryDemo(prompt: string): boolean {
   return /重试|请求失败|retry|fail/i.test(prompt);
@@ -128,13 +103,7 @@ export function wantsCompactDemo(prompt: string): boolean {
   return /压缩|compact|摘要/i.test(prompt);
 }
 
-/**
- * Does the prompt ask to cancel a running tool?
- *
- * The cancel button only exists while the server holds the call, so this demo
- * leaves a call running and waits — the dialog is the rest of the turn, exactly
- * like the audit demo.
- */
+/** Tool-cancel demo: the cancel button only exists while the server holds the call. */
 export function wantsToolCancelDemo(prompt: string): boolean {
   return /取消|中止|cancel/i.test(prompt);
 }

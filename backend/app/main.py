@@ -1940,3 +1940,13 @@ if (PATHS.frontend_dist / "index.html").exists():
         if full_path and candidate.is_file():
             return FileResponse(candidate)
         return FileResponse(PATHS.frontend_dist / "index.html")
+else:
+    # No built frontend: surface the misconfiguration instead of a bare 404.
+    @app.get("/{full_path:path}")
+    async def spa_missing(full_path: str) -> Any:
+        if full_path.startswith("api/"):
+            return JSONResponse({"detail": "not found"}, status_code=404)
+        return JSONResponse(
+            {"detail": "未找到AmritaGO WebUI！请在 frontend/ 下执行构建（bun run build）。"},
+            status_code=500,
+        )

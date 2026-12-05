@@ -2,16 +2,8 @@
 
 Run: ``uv run --no-sync python scripts/check_retry.py``
 
-Three layers:
-
-* the judgement chain — which failures are retried at all, and how the user
-  sees them (the gateway's "no fallback preset" wrapper is dropped, the
-  provider's error leads);
-* the middleware — a run that raises once and then succeeds is re-entered,
-  its retry notice reaches the consumer, and the notice says which attempt;
-* the failure path — when the retries run out, the finished tool rounds land
-  in ``context.json`` while the half-written answer does not, and the
-  transcript keeps the turn with its error.
+Covers the judgement chain, the retry middleware, and the failure path
+(finished tool rounds kept, half-written answer dropped, turn kept with its error).
 """
 
 from __future__ import annotations

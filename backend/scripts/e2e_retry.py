@@ -7,16 +7,9 @@ Requires the app server on :8000 (or ``AMRITA_BASE``) and
     python -m app &
     python scripts/e2e_retry.py
 
-The stub answers the first request with a tool call and then fails every
-request that carries a tool result, a set number of times, with a 503. The
-OpenAI SDK retries a 503 three times on its own, so the two scenarios are:
-
-* ``fail_times=5`` with two retries: the SDK spends three, the app retries
-  once and the SDK succeeds on its second try. The turn completes, the tool ran
-  exactly once, and the client saw one retry notice.
-* ``fail_times=9`` with two retries: every attempt fails, the turn ends in an
-  ``error`` frame, the finished tool pair is in ``context.json`` and the
-  transcript holds the failed turn with its error.
+With two retries: ``fail_times=5`` ends in a completed turn (tool ran once,
+one retry notice seen); ``fail_times=9`` ends in an ``error`` frame with the
+finished tool pair in ``context.json`` and the failed turn in the transcript.
 """
 
 from __future__ import annotations

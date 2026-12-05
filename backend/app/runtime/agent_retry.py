@@ -1,29 +1,9 @@
-"""Retry a model request that failed on the provider's side, from the crashed request.
+"""Retry a failed model request from the crashed request, or fail the turn with its progress kept.
 
-AmritaCore's ``call_completion`` gateway answers a failed request by trying the
-*next preset*. This app registers exactly one preset per run, so the gateway
-raised ``FallbackFailed("No preset fallback available, exiting!")`` on the first
-failure. The agent loop then swallowed it (``_single_strategy_exec`` with nothing
-in ``exception_ignored``): it streamed an ``Agent run failed`` notice, rolled the
-working context back to the start of the turn and let ``LLM_COMPLETION`` ask the
-model again without tools — a substitute reply from a context that no longer
-held the tool rounds the turn had already paid for.
-
-This module replaces that with two explicit outcomes:
-
-* **retry** — the failure is passed to :func:`make_retry_middleware`, which
-  re-enters the interpreter. AmritaSense keeps the pointer on the node that
-  raised (a panic is "recovered by running the interpreter again"), and the
-  working context is restored from a snapshot taken before any rollback, so the
-  model request is re-issued with the tool rounds it had already completed. A
-  tool that already ran is not run again.
-* **fail** — an error the provider will not fix on a second try (bad key,
-  unsupported content, a context that does not fit), or retries exhausted, is
-  re-raised to :func:`app.runtime.agent_runtime.run_turn`, which saves the
-  turn's progress and reports the failure instead of inventing a reply.
-
-Same judgement chain as AmritaBot's ``adapter_retry``: the root cause has to be
-a retryable :class:`~amrita_core.exceptions.AdapterError`.
+Retryable failures (``AdapterError`` at the root) are re-run through the
+middleware with the working context restored from a pre-run snapshot, so tool
+rounds that already ran are not run again. Anything else, or retries exhausted,
+is re-raised to ``run_turn`` to be saved as a failed turn.
 """
 
 from __future__ import annotations
@@ -53,9 +33,8 @@ __all__ = [
     "root_adapter_error",
 ]
 
-# Failures the agent loop must not swallow. ``_single_strategy_exec`` re-raises
-# only what the ChatObject was given as ``exception_ignored``; everything else
-# is turned into a rolled-back context and a second, tool-less completion.
+# Core only re-raises what is listed here; anything else is swallowed into a
+# rolled-back context and a second, tool-less completion.
 EXCEPTION_IGNORED: tuple[type[BaseException], ...] = (
     FallbackFailed,
     AdapterError,
@@ -137,8 +116,7 @@ def make_retry_middleware(
                 if attempt >= max_retry or not is_retryable(exc):
                     raise
                 attempt += 1
-                # Taken before the agent loop could roll the context back; it
-                # still holds the turn's completed tool rounds.
+                # Snapshot taken before the loop could roll the context back.
                 snapshot = chat._di_working.context_wrap
                 if on_retry is not None:
                     await on_retry(exc, attempt, retry_delay(attempt, backoff_base, backoff_max))
