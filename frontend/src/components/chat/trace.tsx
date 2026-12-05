@@ -504,7 +504,9 @@ function NoticePill({
         ? "过程"
         : kind === "system" && extra === "tool_call_limit_extended"
           ? "预算"
-          : extra === "tool_cancelled"
+          : kind === "system" && extra === "retry"
+            ? "重试"
+            : extra === "tool_cancelled"
             ? "取消"
             : extra === "tool_timeout"
               ? "超时"
@@ -652,11 +654,14 @@ export function splitProcess(
 export function Trace({
   message,
   streaming,
+  failed = false,
   runningTools,
   onCancelTool,
 }: {
   message: ChatMessage;
   streaming: boolean;
+  /** The turn ended in an error: the process block is a record of what ran before it. */
+  failed?: boolean;
   /** Calls the server is executing right now, so the row can offer 取消. */
   runningTools?: Record<string, RunningTool>;
   onCancelTool?: (tool: RunningTool) => void;
@@ -752,11 +757,13 @@ export function Trace({
             />
             {streaming ? (
               <Loader2Icon className="size-3 shrink-0 animate-spin" />
+            ) : failed ? (
+              <CircleAlertIcon className="size-3 shrink-0 text-destructive" />
             ) : (
               <CheckIcon className="size-3 shrink-0 text-emerald-600 dark:text-emerald-400" />
             )}
             <span className="font-medium text-foreground">
-              {streaming ? "执行中" : "执行过程"}
+              {streaming ? "执行中" : failed ? "执行中断" : "执行过程"}
             </span>
             <span>· {process.length - notes} 步</span>
             {tools > 0 && <span>· {tools} 个工具</span>}

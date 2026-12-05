@@ -18,6 +18,10 @@ const TRIGGERS: { label: string; keywords: string[] }[] = [
     label: "工具调用之间穿插说明（可折叠执行过程）",
     keywords: ["交错", "中间消息", "interleave"],
   },
+  {
+    label: "请求失败：重试两次后本轮失败（进度已保存）",
+    keywords: ["重试", "请求失败", "retry"],
+  },
   { label: "待办面板", keywords: ["计划", "待办", "todo", "plan"] },
   {
     label: "审批面板（可驳回）",

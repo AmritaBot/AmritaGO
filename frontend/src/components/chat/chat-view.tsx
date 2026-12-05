@@ -559,6 +559,7 @@ function MessageBubble({
       <Trace
         message={message}
         streaming={message.streaming}
+        failed={!message.streaming && !!message.error}
         runningTools={runningTools}
         onCancelTool={onCancelTool}
       />

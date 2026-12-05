@@ -75,6 +75,21 @@ class AppSettings(BaseModel):
     """
     legacy_presets_imported: bool = False
     """``presets/*.json`` imported once; set to ``false`` to re-run the import."""
+    request_retry_enabled: bool = True
+    """Retry a model request that failed on the provider's side.
+
+    Without this, a single 503 or timeout ended the turn: AmritaCore's gateway
+    tries the *next preset*, and this app registers exactly one, so the first
+    failure was final. See :mod:`app.runtime.agent_retry` for what counts as
+    retryable (auth errors and context overflow never are).
+    """
+    request_retry_max: int = Field(default=2, ge=0)
+    """Retries per turn after the first failure; ``0`` is the same as disabled.
+
+    A retry resumes from the crashed model request with the tool rounds the turn
+    already completed still in its context, so nothing already executed runs a
+    second time.
+    """
     updated_at: float = Field(default_factory=time.time)
     """Last write time, refreshed by ``save_settings``."""
 

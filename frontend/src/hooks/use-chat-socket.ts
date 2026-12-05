@@ -657,10 +657,17 @@ export function useChatSocket(sessionId: string | null) {
           flush();
           // Show errors that arrive before any assistant delta.
           const id = activeIdRef.current ?? ensureAssistant();
+          const errorId = event.entry_id ? String(event.entry_id) : null;
           setMessages((prev) =>
             prev.map((message) =>
               message.id === id
-                ? { ...message, error: event.message, streaming: false }
+                ? {
+                    ...message,
+                    // A failed turn is stored too, so a fork from this bubble has an address.
+                    id: errorId ?? message.id,
+                    error: event.message,
+                    streaming: false,
+                  }
                 : message,
             ),
           );

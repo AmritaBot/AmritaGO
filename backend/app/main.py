@@ -161,6 +161,9 @@ class SettingsUpdate(BaseModel):
     tool_timeout: float | None = Field(default=None, ge=-1)
     # Messages kept in the model context; ``-1`` or ``0`` removes the ceiling.
     context_message_limit: int | None = Field(default=None, ge=-1)
+    # Retry a provider-side request failure from the crashed request.
+    request_retry_enabled: bool | None = None
+    request_retry_max: int | None = Field(default=None, ge=0)
 
 
 class ModelPayload(BaseModel):
@@ -1337,6 +1340,42 @@ async def archive_session_endpoint(session_id: str, archived: bool = True) -> di
     if meta is None:
         raise HTTPException(status_code=404, detail="session not found")
     return meta.model_dump()
+
+
+class SessionIdsPayload(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=500)
+
+
+@app.post(f"{API}/sessions/archive")
+async def archive_sessions_endpoint(payload: SessionIdsPayload) -> dict[str, Any]:
+    """Archive or restore several sessions at once.
+
+    Per-id results rather than all-or-nothing: one vanished id must not undo
+    the other 40 the user ticked. The client applies what came back and shows
+    the misses.
+    """
+    updated: list[dict[str, Any]] = []
+    missing: list[str] = []
+    for session_id in payload.ids:
+        meta = await archive_session(session_id, True)
+        if meta is None:
+            missing.append(session_id)
+        else:
+            updated.append(meta.model_dump())
+    return {"sessions": updated, "missing": missing}
+
+
+@app.post(f"{API}/sessions/delete")
+async def delete_sessions_endpoint(payload: SessionIdsPayload) -> dict[str, Any]:
+    """Delete several sessions at once; see :func:`archive_sessions_endpoint`."""
+    deleted: list[str] = []
+    missing: list[str] = []
+    for session_id in payload.ids:
+        if await delete_session(session_id):
+            deleted.append(session_id)
+        else:
+            missing.append(session_id)
+    return {"deleted": deleted, "missing": missing}
 
 
 @app.post(f"{API}/sessions/{{session_id}}/branch")

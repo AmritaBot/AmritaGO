@@ -22,6 +22,7 @@ import { useState } from "react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { InfoHint } from "@/components/ui/info-hint";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -65,6 +66,12 @@ export function BehaviourPanel({
   const [contextLimit, setContextLimit] = useState(
     text(settings.context_message_limit, 200),
   );
+  const [retryEnabled, setRetryEnabled] = useState(
+    settings.request_retry_enabled ?? true,
+  );
+  const [retryMax, setRetryMax] = useState(
+    text(settings.request_retry_max, 2),
+  );
   const [saving, setSaving] = useState(false);
 
   const save = async (patch: Partial<AppSettings>) => {
@@ -77,6 +84,8 @@ export function BehaviourPanel({
       setTimeoutValue(text(saved.tool_limit_timeout, 300));
       setToolTimeout(text(saved.tool_timeout, 600));
       setContextLimit(text(saved.context_message_limit, 200));
+      setRetryEnabled(saved.request_retry_enabled ?? true);
+      setRetryMax(text(saved.request_retry_max, 2));
       toast.success("已保存");
     } catch (error) {
       toast.error(`保存失败：${String(error).replace(/^Error:\s*/, "")}`);
@@ -273,6 +282,66 @@ export function BehaviourPanel({
 
         <p className="text-xs text-muted-foreground">
           对话里正在运行的调用可以随时「取消」并填写原因，原因会作为结果交给模型。
+        </p>
+      </section>
+
+      <section className="flex flex-col gap-3 rounded-lg border border-border p-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <h3 className="text-sm font-medium">请求失败时</h3>
+          <InfoHint label="重试说明">
+            模型请求因<strong>限流、超时、连接失败或服务商 5xx</strong>
+            而失败时，从失败的那次请求重试，本轮<strong>已完成的工具调用保留</strong>
+            、不会重复执行。
+            <strong>不重试</strong>的情况：API Key 无效、模型不支持的内容、上下文超限——重试也不会改变结果。
+            重试用尽后本轮直接失败，已完成的进度会保存，下一轮在此基础上继续；
+            不会再回退成一段没有工具上下文的替代回答。
+          </InfoHint>
+        </div>
+
+        <label className="flex items-center gap-2 text-sm">
+          <Checkbox
+            checked={retryEnabled}
+            disabled={saving}
+            onChange={(event) => {
+              const value = event.target.checked;
+              setRetryEnabled(value);
+              void save({ request_retry_enabled: value });
+            }}
+          />
+          自动重试
+        </label>
+
+        <div className="flex flex-wrap items-end gap-4">
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="retry-max">重试次数</Label>
+            <Input
+              id="retry-max"
+              type="number"
+              min={0}
+              value={retryMax}
+              disabled={saving || !retryEnabled}
+              onChange={(event) => setRetryMax(event.target.value)}
+              className="w-28"
+            />
+          </div>
+          <Button
+            disabled={saving || !retryEnabled}
+            onClick={() => {
+              const parsed = parseAll([retryMax]);
+              if (!parsed) {
+                toast.error("请填写有效的数字");
+                return;
+              }
+              void save({ request_retry_max: parsed[0] });
+            }}
+          >
+            保存
+          </Button>
+        </div>
+
+        <p className="text-xs text-muted-foreground">
+          首次失败后再试的次数，<code>0</code> 等同于关闭。每次重试前会短暂退避，
+          对话里会显示「正在重试」提示。
         </p>
       </section>
 

@@ -151,6 +151,10 @@ export interface AppSettings {
   tool_timeout: number;
   /** Messages the model context may hold; `-1` (or `0`) removes the ceiling. */
   context_message_limit: number;
+  /** Retry a model request that failed on the provider's side. */
+  request_retry_enabled?: boolean;
+  /** Retries per turn after the first failure; `0` is the same as disabled. */
+  request_retry_max?: number;
   updated_at: number;
 }
 
@@ -667,7 +671,7 @@ export type StreamEvent =
         requests: number;
       };
     }
-  | { type: "error"; message: string }
+  | { type: "error"; message: string; entry_id?: string | null; progress_saved?: boolean }
   // A turn is persisted, but the stream stays open when a queued message follows.
   | {
       type: "turn_end";
@@ -1050,6 +1054,18 @@ export const api = {
     }),
   deleteSession: (id: string) =>
     request<{ ok: boolean }>(`/sessions/${id}`, { method: "DELETE" }),
+  /** Archive several sessions; returns the ones updated and the ones not found. */
+  archiveSessions: (ids: string[]) =>
+    request<{ sessions: SessionMeta[]; missing: string[] }>("/sessions/archive", {
+      method: "POST",
+      body: JSON.stringify({ ids }),
+    }),
+  /** Delete several sessions; returns the ids removed and the ones not found. */
+  deleteSessions: (ids: string[]) =>
+    request<{ deleted: string[]; missing: string[] }>("/sessions/delete", {
+      method: "POST",
+      body: JSON.stringify({ ids }),
+    }),
   archiveSession: (id: string, archived = true) =>
     request<SessionMeta>(`/sessions/${id}/archive?archived=${archived}`, {
       method: "POST",

@@ -333,7 +333,7 @@ export function ProviderPanel({
     try {
       await api.activateModel(key);
       reload();
-      toast.success("已切换模型");
+      toast.success("已设为默认模型");
     } catch (error) {
       toast.error(String(error).replace(/^Error:\s*/, ""));
     }
@@ -571,6 +571,9 @@ export function ProviderPanel({
 
         <div className="flex flex-col gap-2">
           <span className="text-xs font-medium">模型</span>
+          <p className="-mt-1 text-[11px] leading-4 text-muted-foreground">
+            默认模型用于新会话；当前会话用的模型在输入框处单独选择。
+          </p>
           {(provider?.models ?? []).map((entry) => {
             const key = `${provider?.id}::${entry.id}`;
             const isActive = key === active;
@@ -594,12 +597,12 @@ export function ProviderPanel({
                     )}
                     {isActive && (
                       <span className="rounded bg-primary/10 px-1 text-[10px] text-primary">
-                        使用中
+                        默认
                       </span>
                     )}
                   </span>
                   <span className="block text-[11px] text-muted-foreground">
-                    ctx {entry.max_context ?? "默认"} · out {entry.max_output}
+                    ctx {entry.max_context ?? "默认窗口"} · out {entry.max_output}
                     {entry.price_in !== null &&
                       ` · ${entry.price_in}/${entry.price_out} ${entry.currency}`}
                   </span>
@@ -610,7 +613,7 @@ export function ProviderPanel({
                   disabled={isActive}
                   onClick={() => activate(key)}
                 >
-                  选用
+                  设为默认
                 </Button>
                 <Button
                   size="icon-sm"

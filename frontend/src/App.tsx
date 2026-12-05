@@ -257,25 +257,79 @@ export default function App() {
   const createSession = async (workspace?: string | null) => {
     const current = sessions.find((session) => session.id === activeId);
     const target = workspace ?? current?.workspace ?? activeWorkspace ?? undefined;
+    // "New session" while already sitting in an empty one for that workspace
+    // would only stack empty conversations; just stay on (or open) that one.
+    // A session without a stored workspace lives in the default one, the
+    // same directory ``target`` resolves to when nothing was passed.
+    const defaultPath = activeWorkspace ?? workspaces[0]?.path ?? null;
+    const where = (path: string | null | undefined) => path ?? defaultPath;
+    const reusable = sessions.find(
+      (session) =>
+        session.message_count === 0 &&
+        !session.archived &&
+        where(session.workspace) === where(target),
+    );
+    if (reusable) {
+      setActiveId(reusable.id);
+      if (window.innerWidth < 900) setSidebarOpen(false);
+      return;
+    }
     const created = await api.createSession({ workspace: target });
     setSessions((prev) => [created, ...prev]);
     setActiveId(created.id);
     if (window.innerWidth < 900) setSidebarOpen(false);
   };
 
-  const deleteSession = async (id: string) => {
-    await api.deleteSession(id);
-    setSessions((prev) => prev.filter((session) => session.id !== id));
-    setArchived((prev) => prev.filter((session) => session.id !== id));
-    if (activeId !== id) return;
-    const remaining = sessions.filter((session) => session.id !== id);
+  /** After a deletion, make sure the open conversation still exists. */
+  const landAfterDelete = (removed: Set<string>) => {
+    if (activeId === null || !removed.has(activeId)) return;
+    const remaining = sessions.filter((session) => !removed.has(session.id));
     if (remaining.length > 0) {
       setActiveId(remaining[0].id);
       return;
     }
-    const created = await api.createSession();
-    setSessions([created]);
-    setActiveId(created.id);
+    void api
+      .createSession()
+      .then((created) => {
+        setSessions([created]);
+        setActiveId(created.id);
+      })
+      .catch((error) => toast.error(String(error).replace(/^Error:\s*/, "")));
+  };
+
+  const deleteSession = async (id: string) => {
+    await api.deleteSession(id);
+    setSessions((prev) => prev.filter((session) => session.id !== id));
+    setArchived((prev) => prev.filter((session) => session.id !== id));
+    landAfterDelete(new Set([id]));
+  };
+
+  const deleteSessions = async (ids: string[]) => {
+    const result = await api.deleteSessions(ids);
+    const removed = new Set(result.deleted);
+    setSessions((prev) => prev.filter((session) => !removed.has(session.id)));
+    setArchived((prev) => prev.filter((session) => !removed.has(session.id)));
+    landAfterDelete(removed);
+    if (result.missing.length > 0) {
+      toast.error(`${result.missing.length} 个会话已经不存在，未删除`);
+    }
+  };
+
+  const archiveSessions = async (ids: string[]) => {
+    const result = await api.archiveSessions(ids);
+    const archivedNow = new Map(result.sessions.map((meta) => [meta.id, meta]));
+    setSessions((prev) => prev.filter((session) => !archivedNow.has(session.id)));
+    setArchived((prev) => [
+      ...result.sessions,
+      ...prev.filter((session) => !archivedNow.has(session.id)),
+    ]);
+    if (activeId !== null && archivedNow.has(activeId)) {
+      const next = sessions.find((session) => !archivedNow.has(session.id));
+      setActiveId(next?.id ?? null);
+    }
+    if (result.missing.length > 0) {
+      toast.error(`${result.missing.length} 个会话已经不存在，未归档`);
+    }
   };
 
   const renameSession = async (id: string, title: string) => {
@@ -390,6 +444,8 @@ export default function App() {
           onCreate={() => void createSession()}
           onCreateIn={(path) => void createSession(path)}
           onDelete={deleteSession}
+          onDeleteMany={deleteSessions}
+          onArchiveMany={archiveSessions}
           onRename={renameSession}
           onArchive={archiveSession}
           onBranch={branchSession}

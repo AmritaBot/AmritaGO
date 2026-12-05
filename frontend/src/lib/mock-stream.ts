@@ -85,6 +85,19 @@ export function wantsInterleavedDemo(prompt: string): boolean {
   return /交错|中间消息|interleave/i.test(prompt);
 }
 
+/**
+ * Does the prompt ask for the request-failure demo?
+ *
+ * A model request that fails is retried from the crashed request (the tool
+ * rounds already done stay), and when the retries run out the turn ends in an
+ * error with its progress saved. Nothing here is a real request: the two retry
+ * notices and the final error are scripted, so the folded process block and the
+ * failure banner can be checked without a provider.
+ */
+export function wantsRetryDemo(prompt: string): boolean {
+  return /重试|请求失败|retry|fail/i.test(prompt);
+}
+
 /** Does the prompt ask for the plan-panel demo? */
 export function wantsTodoDemo(prompt: string): boolean {
   return /计划|待办|todo|plan/i.test(prompt);
@@ -234,6 +247,77 @@ function chunk(text: string): string[] {
   return out;
 }
 
+type Scheduler = (fn: () => void, delay: number) => void;
+type Emitter = (event: StreamEvent) => void;
+
+/** One tool call as the server reports it: announced, running, finished, result. */
+function toolRoundFactory(schedule: Scheduler, onEvent: Emitter) {
+  return (
+    id: string,
+    name: string,
+    args: Record<string, unknown>,
+    result: string,
+    at: number,
+  ) => {
+    schedule(
+      () =>
+        onEvent({
+          type: "meta",
+          content: `Calling function ${name}\n`,
+          metadata: {
+            type: "function_call",
+            function_name: name,
+            is_done: false,
+            tool_id: id,
+            arguments: JSON.stringify(args),
+          },
+        }),
+      at,
+    );
+    schedule(
+      () =>
+        onEvent({
+          type: "tool_running",
+          tool_id: id,
+          tool: name,
+          timeout: 600,
+          started_at: Date.now() / 1000,
+        }),
+      at + 40,
+    );
+    schedule(
+      () => onEvent({ type: "tool_finished", tool_id: id, outcome: "done" }),
+      at + 160,
+    );
+    schedule(
+      () =>
+        onEvent({
+          type: "meta",
+          content: `Called tool ${name}\n`,
+          metadata: {
+            type: "function_call",
+            function_name: name,
+            is_done: true,
+            tool_id: id,
+            result,
+          },
+        }),
+      at + 160,
+    );
+  };
+}
+
+/** Narration between tool rounds; streamed like real deltas. */
+function narrationFactory(schedule: Scheduler, onEvent: Emitter) {
+  return (text: string, at: number) => {
+    const parts = chunk(text);
+    parts.forEach((piece, index) => {
+      schedule(() => onEvent({ type: "delta", text: piece }), at + index * 24);
+    });
+    return at + parts.length * 24 + 120;
+  };
+}
+
 export interface MockTurnOptions {
   prompt: string;
   sessionId: string;
@@ -329,6 +413,48 @@ export function startMockTurn({
         }),
       460,
     );
+    return;
+  }
+
+  if (wantsRetryDemo(prompt)) {
+    // One tool round, two retries, then the turn fails with its progress kept.
+    const toolRound = toolRoundFactory(schedule, onEvent);
+    const now = Date.now();
+    const toolId = `mock-call-${now}`;
+    toolRound(
+      toolId,
+      "read_file",
+      { path: "backend/app/runtime/agent_retry.py", limit: 80 },
+      "lines 1-80：请求失败后从崩溃的请求重试",
+      380,
+    );
+    let cursor = 760;
+    const retry = (attempt: number) => {
+      schedule(
+        () =>
+          onEvent({
+            type: "meta",
+            content: `模型请求失败（AdapterResponseError: [openai] Error code: 503 - {'error': {'message': 'upstream exploded', 'type': 'server_error'}}），1.0 秒后重试（第 ${attempt} 次）…`,
+            metadata: { type: "system", extra_type: "retry", attempt },
+          }),
+        cursor,
+      );
+      cursor += 900;
+    };
+    retry(1);
+    retry(2);
+    schedule(
+      () =>
+        onEvent({
+          type: "error",
+          message:
+            "AdapterResponseError: [openai] Error code: 503 - {'error': {'message': 'upstream exploded', 'type': 'server_error'}}\n起因：InternalServerError: Error code: 503\n\n本轮已完成的工具调用已保存，下一轮会在此基础上继续。",
+          entry_id: `mock-entry-${now}`,
+          progress_saved: true,
+        }),
+      cursor,
+    );
+    schedule(() => onEvent(mockDone(cursor, 1)), cursor + 80);
     return;
   }
 
@@ -496,68 +622,8 @@ export function startMockTurn({
   const toolId = `mock-call-${now}`;
 
   /** One tool round: the call opens, runs, closes with a result. */
-  const toolRound = (
-    id: string,
-    name: string,
-    args: Record<string, unknown>,
-    result: string,
-    at: number,
-  ) => {
-    schedule(
-      () =>
-        onEvent({
-          type: "meta",
-          content: `Calling function ${name}\n`,
-          metadata: {
-            type: "function_call",
-            function_name: name,
-            is_done: false,
-            tool_id: id,
-            arguments: JSON.stringify(args),
-          },
-        }),
-      at,
-    );
-    schedule(
-      () =>
-        onEvent({
-          type: "tool_running",
-          tool_id: id,
-          tool: name,
-          timeout: 600,
-          started_at: Date.now() / 1000,
-        }),
-      at + 40,
-    );
-    schedule(
-      () => onEvent({ type: "tool_finished", tool_id: id, outcome: "done" }),
-      at + 160,
-    );
-    schedule(
-      () =>
-        onEvent({
-          type: "meta",
-          content: `Called tool ${name}\n`,
-          metadata: {
-            type: "function_call",
-            function_name: name,
-            is_done: true,
-            tool_id: id,
-            result,
-          },
-        }),
-      at + 160,
-    );
-  };
-
-  /** Narration between tool rounds; streamed like real deltas. */
-  const narration = (text: string, at: number) => {
-    const parts = chunk(text);
-    parts.forEach((piece, index) => {
-      schedule(() => onEvent({ type: "delta", text: piece }), at + index * 24);
-    });
-    return at + parts.length * 24 + 120;
-  };
+  const toolRound = toolRoundFactory(schedule, onEvent);
+  const narration = narrationFactory(schedule, onEvent);
 
   const openAt = 460;
   toolRound(

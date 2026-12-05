@@ -23,8 +23,9 @@ from amrita_core.base.backend import AbilityBackend, BackendSlots, MemoryBackend
 from amrita_core.components.compaction import ContextCompactor, split_history
 from amrita_core.config import AmritaConfig, get_config
 from amrita_core.consts import DEFAULT_TEMPLATE
-from amrita_core.contents import MessageWithMetadata
+from amrita_core.contents import MessageMetadataPayloadSystem, MessageWithMetadata
 from amrita_core.contexts import AbilityContext, DatabackendOptions
+from amrita_core.hook.exception import FallbackFailed
 from amrita_core.preset import MultiPresetManager
 from amrita_core.tools.manager import MultiToolsManager
 from amrita_core.tools.mcp import MultiClientManager
@@ -39,6 +40,7 @@ from app.capabilities.skills import build_skill_usage_prompt
 from app.core.config import DEFAULT_SYSTEM_PROMPT
 from app.core.settings import AppSettings
 from app.runtime import events, fallback_watch, session_memory
+from app.runtime.agent_retry import EXCEPTION_IGNORED, make_retry_middleware, root_adapter_error
 from app.runtime.attachments import build_user_content
 from app.runtime.billing import SessionBillingBackend, TurnUsage, summarize
 from app.runtime.commands import COMMANDS, CommandContext, CommandMatch
@@ -58,6 +60,12 @@ from app.runtime.sessions import (
 from app.runtime.stream_hub import StreamChannel
 from app.runtime.tool_limit import for_run
 from app.runtime.workflows import DEFAULT_WORKFLOW, WORKFLOWS
+
+
+class _RetryEventMetadata(MessageMetadataPayloadSystem, total=False):
+    """A retry notice; ``attempt`` is what the UI shows next to it."""
+
+    attempt: int
 
 
 @dataclass
@@ -181,6 +189,65 @@ async def _commit_interrupted(
     messages.extend(_tool_exchanges(draft.trace))
     draft.context_written = True
     await save_context(draft.session_id, memory)
+
+
+async def _commit_failed(
+    draft: TurnDraft, user_input: str, attachments: list[dict[str, Any]] | None
+) -> bool:
+    """Keep what a failed turn already did, so the next one does not start over.
+
+    ``COMMIT_MEMORY`` is skipped when the run raises, so without this the
+    finished tool rounds vanish from the context and the next turn repeats the
+    same probing (AmritaBot's ``_commit_partial_progress`` keeps its snapshot
+    for the same reason). Only the prompt and the tool pairs are written: the
+    half-finished answer the user saw is in the transcript, but as context it
+    would read as something the model said.
+
+    Returns whether anything was written; idempotent, so a second call
+    neither duplicates the prompt nor the tool pairs.
+    """
+    if draft.context_written:
+        return False
+    try:
+        memory = await load_context(draft.session_id)
+    except Exception as exc:  # pragma: no cover - unreadable context
+        logger.opt(exception=exc).error("Could not read the context to save a failed turn")
+        return False
+    messages = memory.messages
+    exchanges = _tool_exchanges(draft.trace)
+    # A pair is already stored when a result with that tool id is in the context.
+    stored = {
+        getattr(message, "tool_call_id", None)
+        for message in messages
+        if getattr(message, "role", None) == "tool"
+    }
+    fresh = [
+        message
+        for pair in _pairs(exchanges)
+        if pair[1].tool_call_id not in stored
+        for message in pair
+    ]
+    prompt = build_user_content(user_input, attachments or [])
+    last = messages[-1] if messages else None
+    has_prompt = last is not None and last.role == "user" and _text_of(last.content) == user_input
+    if has_prompt:
+        # The prompt was written before the run started; the pairs follow it.
+        written = bool(fresh)
+        if fresh:
+            messages.extend(fresh)
+    else:
+        messages.append(Message(role="user", content=prompt))
+        messages.extend(fresh)
+        written = True
+    if written:
+        draft.context_written = True
+        await save_context(draft.session_id, memory)
+    return written
+
+
+def _pairs(messages: list[Any]) -> list[tuple[Any, Any]]:
+    """Group ``assistant(tool_calls)`` + ``tool`` messages rebuilt from a trace."""
+    return [(messages[index], messages[index + 1]) for index in range(0, len(messages) - 1, 2)]
 
 
 def _tool_exchanges(trace: list[dict[str, Any]]) -> list[Any]:
@@ -382,23 +449,42 @@ def _error_text(exc: BaseException) -> str:
     available, exiting!")`` while handling the real provider error. Reporting
     only the outer message hides the status code and the provider's body, which
     is exactly what a user needs to diagnose a wrong key or a bad model id, so
-    the implicit chained exceptions are appended.
+    the implicit chained exceptions are appended. When the chain does carry a
+    provider error, that error leads and the gateway wrapper is left out: the
+    user cannot act on "no fallback preset", only on what the provider said.
     """
-    lines = [f"{type(exc).__name__}: {exc}"]
-    seen = {id(exc)}
-    current = exc.__cause__ or exc.__context__
+    root = root_adapter_error(exc)
+    # The exception and every cause behind it, outermost first.
+    chain: list[BaseException] = []
+    seen: set[int] = set()
+    current: BaseException | None = exc
     while current is not None and id(current) not in seen:
         seen.add(id(current))
-        lines.append(f"起因：{type(current).__name__}: {current}")
+        chain.append(current)
         current = current.__cause__ or current.__context__
-    return "\n".join(lines)
+
+    def label(item: BaseException) -> str:
+        return f"{type(item).__name__}: {_plain(str(item))}"
+
+    # The gateway's "no fallback preset" wrapper says nothing the user can act on.
+    chain = [item for item in chain if not isinstance(item, FallbackFailed)]
+    if not chain:
+        chain = [exc]
+    if root is not None:
+        # The provider's own error leads; its wrapper is only context.
+        ordered = [root, *(item for item in chain if item is not root)]
+    else:
+        ordered = chain
+    return "\n".join(
+        label(item) if index == 0 else f"起因：{label(item)}" for index, item in enumerate(ordered)
+    )
 
 
-def _is_fallback_only(text: str | None) -> bool:
-    """True when the message is only the fallback wrapper, with no cause."""
-    if not text:
-        return False
-    return "FallbackFailed" in text and "起因" not in text
+def _plain(text: str) -> str:
+    """``FallbackFailed(*value)`` keeps its argument as a tuple: ``('msg',)``."""
+    if text.startswith("('") and text.endswith("',)"):
+        return text[2:-3]
+    return text
 
 
 def _compaction_plan(
@@ -531,6 +617,34 @@ async def _iter_events(
         fold_plan = None
     compaction_reported = False
 
+    async def announce_retry(exc: BaseException, attempt: int, delay: float) -> None:
+        """Tell the user a request failed and is being retried, and keep it in the trace.
+
+        Runs inside the chat object's task, outside the event loop the turn is
+        iterating, so the notice goes through the stream the same way Core's own
+        metadata does; the loop records it like any other meta event.
+        """
+        # The provider's own error, one line: the pill shows it truncated.
+        reason = _error_text(exc).splitlines()[0] or type(exc).__name__
+        notice = f"模型请求失败（{reason}），{delay:.1f} 秒后重试（第 {attempt} 次）…"
+        await chat.io_stream.yield_response(
+            MessageWithMetadata(
+                content=notice,
+                metadata=_RetryEventMetadata(
+                    type="system",
+                    extra_type="retry",
+                    message=notice,
+                    attempt=attempt,
+                ),
+            )
+        )
+
+    retry_middleware = None
+    if settings.request_retry_enabled and settings.request_retry_max > 0:
+        retry_middleware = make_retry_middleware(
+            int(settings.request_retry_max), announce_retry, backoff_base=0.0
+        )
+
     chat = ChatObject(
         train={"role": "system", "content": _system_prompt(settings, agent, session_id)},
         user_input=content,
@@ -548,6 +662,10 @@ async def _iter_events(
             billing,
         ),
         backend_options=DatabackendOptions(skip_mcp_fetch=False, skip_tools_fetch=False),
+        # A request failure must leave the agent loop; otherwise Core swallows
+        # it, rolls the context back and answers without tools.
+        exception_ignored=EXCEPTION_IGNORED,
+        middleware=retry_middleware,
     )
 
     if channel is not None:
@@ -667,6 +785,12 @@ async def _iter_events(
             trace_text(trace, text)
             yield {"type": "delta", "text": text}
 
+    # The consumer generator only sees the end-of-stream marker; a failure
+    # that left the agent loop (``exception_ignored``) lives in the chat task.
+    # Waiting here turns it into an exception for ``run_turn`` before anything
+    # below writes a turn that looks finished.
+    await chat
+
     if fold_plan is not None and not compaction_reported:
         # No request completed, so the outcome was never announced.
         compaction_reported = True
@@ -674,12 +798,6 @@ async def _iter_events(
 
     finished_at = time.time()
     answer = draft.answer_text
-
-    if _is_fallback_only(draft.error):
-        # Only the wrapper was streamed; the cause came from the PRESET_FALLBACK matcher.
-        cause = fallback_watch.describe()
-        if cause:
-            draft.error = f"{draft.error}\n起因：{cause}"
 
     usage = summarize(
         billing.records,
@@ -958,18 +1076,47 @@ async def run_turn(
     except Exception as exc:
         logger.opt(exception=exc).error("Agent run failed")
         error = _error_text(exc)
-        if _is_fallback_only(error):
-            cause = fallback_watch.describe()
-            if cause:
-                error = f"{error}\n起因：{cause}"
+        # What the PRESET_FALLBACK matcher saw, when the cause was not chained.
+        cause = fallback_watch.describe()
+        if cause and cause not in error:
+            error = f"{error}\n起因：{cause}"
+        # Keep the turn's finished tool rounds for the next turn instead of
+        # dropping them with the run; the transcript gets the failure itself.
+        saved = await _commit_failed(draft, user_input, attachments)
+        if draft.trace or draft.answer_text:
+            draft.settle_sections()
+            entry = HistoryEntry(
+                role="assistant",
+                content=draft.answer_text,
+                trace=draft.trace,
+                sections=draft.sections,
+                error=error,
+                steps=draft.steps,
+                tool_calls=draft.tool_calls,
+                workflow=draft.workflow,
+                agent=draft.agent_name,
+            )
+            draft.entry_id = entry.id
+            await append_history(session_id, entry)
+            draft.history_written = True
+        if saved:
+            error = f"{error}\n\n本轮已完成的工具调用已保存，下一轮会在此基础上继续。"
         meta = await get_meta(session_id)
         if meta is not None:
             meta.message_count += 1
             if agent is not None:
                 meta.agent = agent.name
             await save_meta(meta)
-        await channel.publish({"type": "error", "message": error})
+        await channel.publish(
+            {
+                "type": "error",
+                "message": error,
+                "entry_id": draft.entry_id,
+                "progress_saved": saved,
+            }
+        )
     finally:
+        fallback_watch.stop_turn()
         channel.stream = None
         await events.emit(
             events.RUN_END,

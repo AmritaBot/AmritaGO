@@ -30,6 +30,7 @@ import {
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import type { SessionMeta } from "@/lib/api";
 import { cn, relativeTime } from "@/lib/utils";
@@ -45,6 +46,8 @@ function SessionRow({
   onArchive,
   onDelete,
   onBranch,
+  selected = false,
+  onToggle,
 }: {
   session: SessionMeta;
   active: boolean;
@@ -56,6 +59,10 @@ function SessionRow({
   onArchive: () => void;
   onDelete: () => void;
   onBranch: () => void;
+  /** Ticked for a bulk archive / delete; shows the checkbox as checked. */
+  selected?: boolean;
+  /** Toggles membership in the bulk selection. */
+  onToggle?: () => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(session.title);
@@ -94,7 +101,18 @@ function SessionRow({
         archived && "opacity-80",
       )}
     >
-      {session.parent_id ? (
+      {onToggle ? (
+        <Checkbox
+          checked={selected}
+          onClick={(event) => event.stopPropagation()}
+          onChange={(event) => {
+            event.stopPropagation();
+            onToggle();
+          }}
+          aria-label={`选择会话 ${session.title}`}
+          className="size-3.5"
+        />
+      ) : session.parent_id ? (
         <GitBranchIcon className="size-4 shrink-0 opacity-80" />
       ) : (
         <MessageSquareIcon className="size-4 shrink-0 opacity-80" />
@@ -269,6 +287,8 @@ export function SessionSidebar({
   onDelete,
   onRename,
   onArchive,
+  onArchiveMany,
+  onDeleteMany,
   onBranch,
   onOpenSettings,
   version = APP_VERSION,
@@ -289,6 +309,9 @@ export function SessionSidebar({
   onDelete: (id: string) => void;
   onRename: (id: string, title: string) => void;
   onArchive: (id: string, archived: boolean) => void;
+  /** Bulk versions; the sidebar confirms first, then hands over every ticked id. */
+  onArchiveMany: (ids: string[]) => void;
+  onDeleteMany: (ids: string[]) => void;
   onBranch: (session: SessionMeta) => void;
   onOpenSettings: () => void;
   /** Backend-reported version; falls back to the bundle's own. */
@@ -297,16 +320,44 @@ export function SessionSidebar({
   const [showArchive, setShowArchive] = useState(false);
   // Collapsed groups, by path; expanded is the default.
   const [collapsed, setCollapsed] = useState<string[]>([]);
-  // The session waiting for a second click, plus which action it was for.
+  // Ticked sessions, live and archived alike; the bulk bar reads this.
+  const [selected, setSelected] = useState<string[]>([]);
+  // What is waiting for a second click: one session, or the whole selection.
   const [pending, setPending] = useState<{
-    session: SessionMeta;
+    ids: string[];
     kind: "archive" | "delete";
+    label: string;
   } | null>(null);
+
+  const toggle = (id: string) =>
+    setSelected((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+    );
+
+  const askSingle = (session: SessionMeta, kind: "archive" | "delete") =>
+    setPending({ ids: [session.id], kind, label: `「${session.title}」` });
+
+  const askMany = (kind: "archive" | "delete") => {
+    if (selected.length === 0) return;
+    const list = kind === "archive" ? sessions : archived;
+    const titles = list
+      .filter((session) => selected.includes(session.id))
+      .map((session) => session.title);
+    const label =
+      titles.length <= 2
+        ? titles.map((title) => `「${title}」`).join("、")
+        : `「${titles[0]}」等 ${titles.length} 个会话`;
+    setPending({ ids: [...selected], kind, label });
+  };
 
   const groups = useMemo(
     () => groupByWorkspace(sessions, workspaces),
     [sessions, workspaces],
   );
+  const liveIds = new Set(sessions.map((session) => session.id));
+  const archivedIds = new Set(archived.map((session) => session.id));
+  const selectedLive = selected.filter((id) => liveIds.has(id));
+  const selectedArchived = selected.filter((id) => archivedIds.has(id));
 
   const toggleGroup = (path: string) => {
     setCollapsed((prev) =>
@@ -345,6 +396,44 @@ export function SessionSidebar({
           <PlusIcon />
         </Button>
       </div>
+
+      {selected.length > 0 && (
+        <div className="flex items-center gap-1 border-b border-sidebar-border px-2 py-1.5 text-[11px]">
+          <span className="min-w-0 flex-1 truncate text-muted-foreground">
+            已选 {selected.length} 个
+          </span>
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={selectedLive.length === 0}
+            onClick={() => askMany("archive")}
+            title="把选中的会话移到归档"
+          >
+            <ArchiveIcon className="size-3" />
+            归档{selectedLive.length > 0 ? ` (${selectedLive.length})` : ""}
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="text-destructive hover:text-destructive"
+            // Deleting stays an archive-only action, even in bulk.
+            disabled={selectedArchived.length === 0}
+            onClick={() => askMany("delete")}
+            title="永久删除选中的已归档会话"
+          >
+            <Trash2Icon className="size-3" />
+            删除{selectedArchived.length > 0 ? ` (${selectedArchived.length})` : ""}
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => setSelected([])}
+            title="取消选择"
+          >
+            取消
+          </Button>
+        </div>
+      )}
 
       <div className="flex-1 overflow-y-auto px-2 py-2">
         <div className="flex flex-col gap-2">
@@ -417,13 +506,11 @@ export function SessionSidebar({
                           running={runningIds.includes(session.id)}
                           onSelect={() => onSelect(session.id)}
                           onRename={(title) => onRename(session.id, title)}
-                          onArchive={() =>
-                            setPending({ session, kind: "archive" })
-                          }
-                          onDelete={() =>
-                            setPending({ session, kind: "delete" })
-                          }
+                          onArchive={() => askSingle(session, "archive")}
+                          onDelete={() => askSingle(session, "delete")}
                           onBranch={() => onBranch(session)}
+                          selected={selected.includes(session.id)}
+                          onToggle={() => toggle(session.id)}
                         />
                       </li>
                     ))}
@@ -471,8 +558,10 @@ export function SessionSidebar({
                   onRename={(title) => onRename(session.id, title)}
                   // Restore immediately because it simply undoes archiving.
                   onArchive={() => onArchive(session.id, false)}
-                  onDelete={() => setPending({ session, kind: "delete" })}
+                  onDelete={() => askSingle(session, "delete")}
                   onBranch={() => onBranch(session)}
+                  selected={selected.includes(session.id)}
+                  onToggle={() => toggle(session.id)}
                 />
               </li>
             ))}
@@ -502,16 +591,24 @@ export function SessionSidebar({
           if (!open) setPending(null);
         }}
         title={
-          pending?.kind === "delete" ? "永久删除这个会话？" : "把这个会话归档？"
+          pending === null
+            ? ""
+            : pending.kind === "delete"
+              ? pending.ids.length > 1
+                ? `永久删除这 ${pending.ids.length} 个会话？`
+                : "永久删除这个会话？"
+              : pending.ids.length > 1
+                ? `把这 ${pending.ids.length} 个会话归档？`
+                : "把这个会话归档？"
         }
         description={
           pending === null ? null : pending.kind === "delete" ? (
             <>
-              「{pending.session.title}」的消息、用量记录会一起删掉，无法恢复。
+              {pending.label}的消息、用量记录会一起删掉，无法恢复。
             </>
           ) : (
             <>
-              「{pending.session.title}」会从会话列表移到「归档」，
+              {pending.label}会从会话列表移到「归档」，
               <br />
               内容不变，随时可以取消归档。
             </>
@@ -521,8 +618,16 @@ export function SessionSidebar({
         destructive={pending?.kind === "delete"}
         onConfirm={() => {
           if (pending === null) return;
-          if (pending.kind === "delete") onDelete(pending.session.id);
-          else onArchive(pending.session.id, true);
+          const { ids, kind } = pending;
+          setSelected([]);
+          if (kind === "delete") {
+            if (ids.length === 1) onDelete(ids[0]);
+            else onDeleteMany(ids);
+          } else if (ids.length === 1) {
+            onArchive(ids[0], true);
+          } else {
+            onArchiveMany(ids);
+          }
         }}
       />
     </>
