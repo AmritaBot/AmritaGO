@@ -122,6 +122,15 @@
     @apply border-border outline-ring/50;
   }
 
+  /* Native UI (scrollbar track, form controls) follows the theme, not the OS. */
+  html {
+    color-scheme: light;
+  }
+
+  html.dark {
+    color-scheme: dark;
+  }
+
   html,
   body,
   #root {

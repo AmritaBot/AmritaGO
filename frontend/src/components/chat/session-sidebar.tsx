@@ -22,6 +22,7 @@ import {
   ChevronDownIcon,
   FolderIcon,
   GitBranchIcon,
+  ListChecksIcon,
   MessageSquareIcon,
   PencilIcon,
   PlusIcon,
@@ -101,18 +102,7 @@ function SessionRow({
         archived && "opacity-80",
       )}
     >
-      {onToggle ? (
-        <Checkbox
-          checked={selected}
-          onClick={(event) => event.stopPropagation()}
-          onChange={(event) => {
-            event.stopPropagation();
-            onToggle();
-          }}
-          aria-label={`选择会话 ${session.title}`}
-          className="size-3.5"
-        />
-      ) : session.parent_id ? (
+      {session.parent_id ? (
         <GitBranchIcon className="size-4 shrink-0 opacity-80" />
       ) : (
         <MessageSquareIcon className="size-4 shrink-0 opacity-80" />
@@ -157,6 +147,17 @@ function SessionRow({
           {session.archived ? " · 已归档" : ""}
         </div>
       </div>
+      {/* In multi-select the checkbox takes the place of rename / branch / archive. */}
+      {onToggle ? (
+        <Checkbox
+          checked={selected}
+          // A Radix root is a button: keep the click from selecting the row.
+          onClick={(event) => event.stopPropagation()}
+          onCheckedChange={onToggle}
+          aria-label={`选择会话 ${session.title}`}
+          className="size-3.5"
+        />
+      ) : (
       <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
         {archived ? (
           <>
@@ -222,6 +223,7 @@ function SessionRow({
           </>
         )}
       </div>
+      )}
     </div>
   );
 }
@@ -320,8 +322,14 @@ export function SessionSidebar({
   const [showArchive, setShowArchive] = useState(false);
   // Collapsed groups, by path; expanded is the default.
   const [collapsed, setCollapsed] = useState<string[]>([]);
-  // Ticked sessions, live and archived alike; the bulk bar reads this.
-  const [selected, setSelected] = useState<string[]>([]);
+  // Multi-select mode: rows grow checkboxes only while this is on.
+  const [selecting, setSelecting] = useState(false);
+  // Ticked sessions. Live and archived selections are mutually exclusive, so
+  // the bulk bar never offers "archive" and "delete" at the same time.
+  const [selected, setSelected] = useState<{
+    live: string[];
+    archived: string[];
+  }>({ live: [], archived: [] });
   // What is waiting for a second click: one session, or the whole selection.
   const [pending, setPending] = useState<{
     ids: string[];
@@ -329,35 +337,71 @@ export function SessionSidebar({
     label: string;
   } | null>(null);
 
-  const toggle = (id: string) =>
-    setSelected((prev) =>
-      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
-    );
+  /** Tick or untick one session; picking from the other list drops that list's ticks. */
+  const toggle = (id: string, kind: "live" | "archived") =>
+    setSelected((prev) => {
+      const same = prev[kind];
+      const other = kind === "live" ? "archived" : "live";
+      const next = same.includes(id) ? same.filter((item) => item !== id) : [...same, id];
+      // Only a *new* tick clears the other list; unticking keeps the rest.
+      return { [kind]: next, [other]: next.length > 0 ? [] : prev[other] } as {
+        live: string[];
+        archived: string[];
+      };
+    });
+
+  const clearSelection = () => setSelected({ live: [], archived: [] });
+
+  /** Tick or untick every session of one workspace; same exclusivity as a single tick. */
+  const toggleWholeGroup = (members: SessionMeta[], kind: "live" | "archived") => {
+    const ids = members.map((session) => session.id);
+    setSelected((prev) => {
+      const same = prev[kind];
+      const other = kind === "live" ? "archived" : "live";
+      const all = ids.length > 0 && ids.every((id) => same.includes(id));
+      const next = all ? same.filter((id) => !ids.includes(id)) : [...new Set([...same, ...ids])];
+      return { [kind]: next, [other]: next.length > 0 ? [] : prev[other] } as {
+        live: string[];
+        archived: string[];
+      };
+    });
+  };
+
+  /** ``true`` = every member ticked, ``"some"`` = at least one, ``false`` = none. */
+  const groupState = (members: SessionMeta[], ticked: string[]) => {
+    if (members.length === 0) return false as const;
+    const count = members.filter((session) => ticked.includes(session.id)).length;
+    return count === members.length ? true : count > 0 ? "some" : false;
+  };
 
   const askSingle = (session: SessionMeta, kind: "archive" | "delete") =>
     setPending({ ids: [session.id], kind, label: `「${session.title}」` });
 
   const askMany = (kind: "archive" | "delete") => {
-    if (selected.length === 0) return;
+    const ids = kind === "archive" ? selected.live : selected.archived;
+    if (ids.length === 0) return;
     const list = kind === "archive" ? sessions : archived;
     const titles = list
-      .filter((session) => selected.includes(session.id))
+      .filter((session) => ids.includes(session.id))
       .map((session) => session.title);
     const label =
       titles.length <= 2
         ? titles.map((title) => `「${title}」`).join("、")
         : `「${titles[0]}」等 ${titles.length} 个会话`;
-    setPending({ ids: [...selected], kind, label });
+    setPending({ ids: [...ids], kind, label });
   };
 
   const groups = useMemo(
     () => groupByWorkspace(sessions, workspaces),
     [sessions, workspaces],
   );
-  const liveIds = new Set(sessions.map((session) => session.id));
-  const archivedIds = new Set(archived.map((session) => session.id));
-  const selectedLive = selected.filter((id) => liveIds.has(id));
-  const selectedArchived = selected.filter((id) => archivedIds.has(id));
+  const archivedGroups = useMemo(
+    () => groupByWorkspace(archived, workspaces),
+    [archived, workspaces],
+  );
+  const selectedLive = selected.live;
+  const selectedArchived = selected.archived;
+  const selectedCount = selectedLive.length + selectedArchived.length;
 
   const toggleGroup = (path: string) => {
     setCollapsed((prev) =>
@@ -386,50 +430,63 @@ export function SessionSidebar({
             v{version}
           </div>
         </div>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          onClick={onCreate}
-          aria-label="新建会话"
-          title="在当前工作区新建会话"
-        >
-          <PlusIcon />
-        </Button>
+        <div className="flex items-center gap-0.5">
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-pressed={selecting}
+            className={cn(selecting && "bg-sidebar-accent text-sidebar-accent-foreground")}
+            onClick={() => {
+              setSelecting((prev) => !prev);
+              clearSelection();
+            }}
+            aria-label="多选"
+            title={selecting ? "退出多选" : "多选：批量归档或删除"}
+          >
+            <ListChecksIcon />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            onClick={onCreate}
+            aria-label="新建会话"
+            title="在当前工作区新建会话"
+          >
+            <PlusIcon />
+          </Button>
+        </div>
       </div>
 
-      {selected.length > 0 && (
+      {selecting && selectedCount > 0 && (
         <div className="flex items-center gap-1 border-b border-sidebar-border px-2 py-1.5 text-[11px]">
           <span className="min-w-0 flex-1 truncate text-muted-foreground">
-            已选 {selected.length} 个
+            已选 {selectedCount} 个
           </span>
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={selectedLive.length === 0}
-            onClick={() => askMany("archive")}
-            title="把选中的会话移到归档"
-          >
-            <ArchiveIcon className="size-3" />
-            归档{selectedLive.length > 0 ? ` (${selectedLive.length})` : ""}
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="text-destructive hover:text-destructive"
-            // Deleting stays an archive-only action, even in bulk.
-            disabled={selectedArchived.length === 0}
-            onClick={() => askMany("delete")}
-            title="永久删除选中的已归档会话"
-          >
-            <Trash2Icon className="size-3" />
-            删除{selectedArchived.length > 0 ? ` (${selectedArchived.length})` : ""}
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => setSelected([])}
-            title="取消选择"
-          >
+          {selectedLive.length > 0 && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => askMany("archive")}
+              title="把选中的会话移到归档"
+            >
+              <ArchiveIcon className="size-3" />
+              归档 ({selectedLive.length})
+            </Button>
+          )}
+          {selectedArchived.length > 0 && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="text-destructive hover:text-destructive"
+              // Deleting stays an archive-only action, even in bulk.
+              onClick={() => askMany("delete")}
+              title="永久删除选中的已归档会话"
+            >
+              <Trash2Icon className="size-3" />
+              删除 ({selectedArchived.length})
+            </Button>
+          )}
+          <Button variant="ghost" size="sm" onClick={clearSelection} title="取消选择">
             取消
           </Button>
         </div>
@@ -449,18 +506,32 @@ export function SessionSidebar({
                     "hover:bg-sidebar-accent/50",
                   )}
                 >
+                  {/* The checkbox is a button, so it sits beside the header
+                      button rather than inside it. */}
+                  {selecting && (
+                    <Checkbox
+                      checked={groupState(group.sessions, selectedLive) === true}
+                      indeterminate={groupState(group.sessions, selectedLive) === "some"}
+                      disabled={group.sessions.length === 0}
+                      onCheckedChange={() => toggleWholeGroup(group.sessions, "live")}
+                      aria-label={`选择 ${group.name} 的全部会话`}
+                      className="size-3.5"
+                    />
+                  )}
                   <button
                     type="button"
                     onClick={() => toggleGroup(group.path)}
                     className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
                     title={group.path || group.name}
                   >
-                    <ChevronDownIcon
-                      className={cn(
-                        "size-3 shrink-0 text-muted-foreground transition-transform",
-                        !isOpen && "-rotate-90",
-                      )}
-                    />
+                    {!selecting && (
+                      <ChevronDownIcon
+                        className={cn(
+                          "size-3 shrink-0 text-muted-foreground transition-transform",
+                          !isOpen && "-rotate-90",
+                        )}
+                      />
+                    )}
                     <FolderIcon
                       className={cn(
                         "size-3.5 shrink-0",
@@ -509,8 +580,8 @@ export function SessionSidebar({
                           onArchive={() => askSingle(session, "archive")}
                           onDelete={() => askSingle(session, "delete")}
                           onBranch={() => onBranch(session)}
-                          selected={selected.includes(session.id)}
-                          onToggle={() => toggle(session.id)}
+                          selected={selectedLive.includes(session.id)}
+                          onToggle={selecting ? () => toggle(session.id, "live") : undefined}
                         />
                       </li>
                     ))}
@@ -546,31 +617,58 @@ export function SessionSidebar({
           />
         </button>
         {showArchive && (
-          <ul className="mt-1 flex flex-col gap-0.5">
-            {archived.map((session) => (
-              <li key={session.id}>
-                <SessionRow
-                  session={session}
-                  active={session.id === activeId}
-                  archived
-                  running={runningIds.includes(session.id)}
-                  onSelect={() => onSelect(session.id)}
-                  onRename={(title) => onRename(session.id, title)}
-                  // Restore immediately because it simply undoes archiving.
-                  onArchive={() => onArchive(session.id, false)}
-                  onDelete={() => askSingle(session, "delete")}
-                  onBranch={() => onBranch(session)}
-                  selected={selected.includes(session.id)}
-                  onToggle={() => toggle(session.id)}
-                />
-              </li>
+          <div className="mt-1 flex flex-col gap-2">
+            {archivedGroups.map((group) => (
+              <section key={`archived-${group.path || "__default"}`}>
+                {group.sessions.length > 0 && (
+                  <>
+                    <div className="flex items-center gap-1.5 px-2 py-1 text-[12px] font-medium tracking-wide text-muted-foreground">
+                      {selecting && (
+                        <Checkbox
+                          checked={groupState(group.sessions, selectedArchived) === true}
+                          indeterminate={groupState(group.sessions, selectedArchived) === "some"}
+                          onClick={(event) => event.stopPropagation()}
+                          onCheckedChange={() => toggleWholeGroup(group.sessions, "archived")}
+                          aria-label={`选择 ${group.name} 的全部已归档会话`}
+                          className="size-3.5"
+                        />
+                      )}
+                      <FolderIcon className="size-3.5 shrink-0" />
+                      <span className="truncate">{group.name}</span>
+                      <span className="shrink-0 font-mono text-[10px]">
+                        {group.sessions.length}
+                      </span>
+                    </div>
+                    <ul className="mt-0.5 flex flex-col gap-0.5">
+                      {group.sessions.map((session) => (
+                        <li key={session.id}>
+                          <SessionRow
+                            session={session}
+                            active={session.id === activeId}
+                            archived
+                            running={runningIds.includes(session.id)}
+                            onSelect={() => onSelect(session.id)}
+                            onRename={(title) => onRename(session.id, title)}
+                            // Restore immediately because it simply undoes archiving.
+                            onArchive={() => onArchive(session.id, false)}
+                            onDelete={() => askSingle(session, "delete")}
+                            onBranch={() => onBranch(session)}
+                            selected={selectedArchived.includes(session.id)}
+                            onToggle={
+                              selecting ? () => toggle(session.id, "archived") : undefined
+                            }
+                          />
+                        </li>
+                      ))}
+                    </ul>
+                  </>
+                )}
+              </section>
             ))}
             {archived.length === 0 && (
-              <li className="px-2 py-1 text-xs text-muted-foreground">
-                归档为空
-              </li>
+              <p className="px-2 py-1 text-xs text-muted-foreground">归档为空</p>
             )}
-          </ul>
+          </div>
         )}
       </div>
 
@@ -619,7 +717,7 @@ export function SessionSidebar({
         onConfirm={() => {
           if (pending === null) return;
           const { ids, kind } = pending;
-          setSelected([]);
+          clearSelection();
           if (kind === "delete") {
             if (ids.length === 1) onDelete(ids[0]);
             else onDeleteMany(ids);

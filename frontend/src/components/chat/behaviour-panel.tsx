@@ -302,8 +302,8 @@ export function BehaviourPanel({
           <Checkbox
             checked={retryEnabled}
             disabled={saving}
-            onChange={(event) => {
-              const value = event.target.checked;
+            onCheckedChange={(state) => {
+              const value = state === true;
               setRetryEnabled(value);
               void save({ request_retry_enabled: value });
             }}
