@@ -95,7 +95,7 @@ function SessionRow({
         if (event.key === "Enter") onSelect();
       }}
       className={cn(
-        "group flex cursor-pointer items-center gap-2 rounded-md px-2 py-2 text-sm transition-colors",
+        "group relative flex cursor-pointer items-center gap-2 rounded-md px-2 py-2 text-sm transition-colors",
         active
           ? "bg-sidebar-accent text-sidebar-accent-foreground"
           : "hover:bg-sidebar-accent/60",
@@ -141,9 +141,17 @@ function SessionRow({
         <div className="truncate text-[11px] text-muted-foreground">
           {running ? "正在运行 · " : ""}
           {relativeTime(session.updated_at)}
-          {session.usage.total_tokens > 0
-            ? ` · ${session.usage.total_tokens} tok`
-            : ""}
+          {session.usage.total_tokens > 0 && (
+            // Yields to the hover actions, which would otherwise overlap it.
+            <span
+              className={cn(
+                "transition-opacity",
+                !onToggle && "group-hover:opacity-0",
+              )}
+            >
+              {` · ${session.usage.total_tokens} tok`}
+            </span>
+          )}
           {session.archived ? " · 已归档" : ""}
         </div>
       </div>
@@ -158,71 +166,78 @@ function SessionRow({
           className="size-3.5"
         />
       ) : (
-      <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
-        {archived ? (
-          <>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              onClick={(event) => {
-                event.stopPropagation();
-                onArchive();
-              }}
-              aria-label="取消归档"
-            >
-              <ArchiveRestoreIcon className="size-3.5" />
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              onClick={(event) => {
-                event.stopPropagation();
-                onDelete();
-              }}
-              aria-label="删除会话"
-            >
-              <Trash2Icon className="size-3.5" />
-            </Button>
-          </>
-        ) : (
-          <>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              onClick={(event) => {
-                event.stopPropagation();
-                beginEdit();
-              }}
-              aria-label="重命名会话"
-              title="重命名会话"
-            >
-              <PencilIcon className="size-3.5" />
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              onClick={(event) => {
-                event.stopPropagation();
-                onBranch();
-              }}
-              aria-label="从此会话创建分支"
-            >
-              <GitBranchIcon className="size-3.5" />
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              onClick={(event) => {
-                event.stopPropagation();
-                onArchive();
-              }}
-              aria-label="归档会话"
-            >
-              <ArchiveIcon className="size-3.5" />
-            </Button>
-          </>
-        )}
-      </div>
+        <div
+          // Absolutely placed and hover-only, so the token count keeps the full
+          // row width; the count itself fades out while these buttons are shown.
+          className={cn(
+            "pointer-events-none absolute top-1/2 right-0 flex -translate-y-1/2 items-center gap-0.5",
+            "opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100",
+          )}
+        >
+          {archived ? (
+            <>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onArchive();
+                }}
+                aria-label="取消归档"
+              >
+                <ArchiveRestoreIcon className="size-3.5" />
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onDelete();
+                }}
+                aria-label="删除会话"
+              >
+                <Trash2Icon className="size-3.5" />
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  beginEdit();
+                }}
+                aria-label="重命名会话"
+                title="重命名会话"
+              >
+                <PencilIcon className="size-3.5" />
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onBranch();
+                }}
+                aria-label="从此会话创建分支"
+              >
+                <GitBranchIcon className="size-3.5" />
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onArchive();
+                }}
+                aria-label="归档会话"
+              >
+                <ArchiveIcon className="size-3.5" />
+              </Button>
+            </>
+          )}
+        </div>
       )}
     </div>
   );
@@ -253,7 +268,9 @@ function groupByWorkspace(
     name: item.name,
     sessions: [],
   }));
-  const index = new Map(groups.map((group, position) => [group.path, position]));
+  const index = new Map(
+    groups.map((group, position) => [group.path, position]),
+  );
   const fallback = groups[0]?.path ?? "";
 
   for (const session of sessions) {
@@ -262,7 +279,11 @@ function groupByWorkspace(
     if (position === undefined) {
       // A directory that left the registry: keep its conversations visible.
       position = groups.length;
-      groups.push({ path: key, name: baseName(key) || "未登记目录", sessions: [] });
+      groups.push({
+        path: key,
+        name: baseName(key) || "未登记目录",
+        sessions: [],
+      });
       index.set(key, position);
     }
     groups[position].sessions.push(session);
@@ -342,7 +363,9 @@ export function SessionSidebar({
     setSelected((prev) => {
       const same = prev[kind];
       const other = kind === "live" ? "archived" : "live";
-      const next = same.includes(id) ? same.filter((item) => item !== id) : [...same, id];
+      const next = same.includes(id)
+        ? same.filter((item) => item !== id)
+        : [...same, id];
       // Only a *new* tick clears the other list; unticking keeps the rest.
       return { [kind]: next, [other]: next.length > 0 ? [] : prev[other] } as {
         live: string[];
@@ -353,13 +376,18 @@ export function SessionSidebar({
   const clearSelection = () => setSelected({ live: [], archived: [] });
 
   /** Tick or untick every session of one workspace; same exclusivity as a single tick. */
-  const toggleWholeGroup = (members: SessionMeta[], kind: "live" | "archived") => {
+  const toggleWholeGroup = (
+    members: SessionMeta[],
+    kind: "live" | "archived",
+  ) => {
     const ids = members.map((session) => session.id);
     setSelected((prev) => {
       const same = prev[kind];
       const other = kind === "live" ? "archived" : "live";
       const all = ids.length > 0 && ids.every((id) => same.includes(id));
-      const next = all ? same.filter((id) => !ids.includes(id)) : [...new Set([...same, ...ids])];
+      const next = all
+        ? same.filter((id) => !ids.includes(id))
+        : [...new Set([...same, ...ids])];
       return { [kind]: next, [other]: next.length > 0 ? [] : prev[other] } as {
         live: string[];
         archived: string[];
@@ -370,7 +398,9 @@ export function SessionSidebar({
   /** ``true`` = every member ticked, ``"some"`` = at least one, ``false`` = none. */
   const groupState = (members: SessionMeta[], ticked: string[]) => {
     if (members.length === 0) return false as const;
-    const count = members.filter((session) => ticked.includes(session.id)).length;
+    const count = members.filter((session) =>
+      ticked.includes(session.id),
+    ).length;
     return count === members.length ? true : count > 0 ? "some" : false;
   };
 
@@ -435,7 +465,9 @@ export function SessionSidebar({
             variant="ghost"
             size="icon-sm"
             aria-pressed={selecting}
-            className={cn(selecting && "bg-sidebar-accent text-sidebar-accent-foreground")}
+            className={cn(
+              selecting && "bg-sidebar-accent text-sidebar-accent-foreground",
+            )}
             onClick={() => {
               setSelecting((prev) => !prev);
               clearSelection();
@@ -486,7 +518,12 @@ export function SessionSidebar({
               删除 ({selectedArchived.length})
             </Button>
           )}
-          <Button variant="ghost" size="sm" onClick={clearSelection} title="取消选择">
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={clearSelection}
+            title="取消选择"
+          >
             取消
           </Button>
         </div>
@@ -510,10 +547,16 @@ export function SessionSidebar({
                       button rather than inside it. */}
                   {selecting && (
                     <Checkbox
-                      checked={groupState(group.sessions, selectedLive) === true}
-                      indeterminate={groupState(group.sessions, selectedLive) === "some"}
+                      checked={
+                        groupState(group.sessions, selectedLive) === true
+                      }
+                      indeterminate={
+                        groupState(group.sessions, selectedLive) === "some"
+                      }
                       disabled={group.sessions.length === 0}
-                      onCheckedChange={() => toggleWholeGroup(group.sessions, "live")}
+                      onCheckedChange={() =>
+                        toggleWholeGroup(group.sessions, "live")
+                      }
                       aria-label={`选择 ${group.name} 的全部会话`}
                       className="size-3.5"
                     />
@@ -581,7 +624,11 @@ export function SessionSidebar({
                           onDelete={() => askSingle(session, "delete")}
                           onBranch={() => onBranch(session)}
                           selected={selectedLive.includes(session.id)}
-                          onToggle={selecting ? () => toggle(session.id, "live") : undefined}
+                          onToggle={
+                            selecting
+                              ? () => toggle(session.id, "live")
+                              : undefined
+                          }
                         />
                       </li>
                     ))}
@@ -625,10 +672,18 @@ export function SessionSidebar({
                     <div className="flex items-center gap-1.5 px-2 py-1 text-[12px] font-medium tracking-wide text-muted-foreground">
                       {selecting && (
                         <Checkbox
-                          checked={groupState(group.sessions, selectedArchived) === true}
-                          indeterminate={groupState(group.sessions, selectedArchived) === "some"}
+                          checked={
+                            groupState(group.sessions, selectedArchived) ===
+                            true
+                          }
+                          indeterminate={
+                            groupState(group.sessions, selectedArchived) ===
+                            "some"
+                          }
                           onClick={(event) => event.stopPropagation()}
-                          onCheckedChange={() => toggleWholeGroup(group.sessions, "archived")}
+                          onCheckedChange={() =>
+                            toggleWholeGroup(group.sessions, "archived")
+                          }
                           aria-label={`选择 ${group.name} 的全部已归档会话`}
                           className="size-3.5"
                         />
@@ -655,7 +710,9 @@ export function SessionSidebar({
                             onBranch={() => onBranch(session)}
                             selected={selectedArchived.includes(session.id)}
                             onToggle={
-                              selecting ? () => toggle(session.id, "archived") : undefined
+                              selecting
+                                ? () => toggle(session.id, "archived")
+                                : undefined
                             }
                           />
                         </li>
@@ -666,7 +723,9 @@ export function SessionSidebar({
               </section>
             ))}
             {archived.length === 0 && (
-              <p className="px-2 py-1 text-xs text-muted-foreground">归档为空</p>
+              <p className="px-2 py-1 text-xs text-muted-foreground">
+                归档为空
+              </p>
             )}
           </div>
         )}
@@ -701,9 +760,7 @@ export function SessionSidebar({
         }
         description={
           pending === null ? null : pending.kind === "delete" ? (
-            <>
-              {pending.label}的消息、用量记录会一起删掉，无法恢复。
-            </>
+            <>{pending.label}的消息、用量记录会一起删掉，无法恢复。</>
           ) : (
             <>
               {pending.label}会从会话列表移到「归档」，
