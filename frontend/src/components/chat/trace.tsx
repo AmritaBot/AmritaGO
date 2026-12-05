@@ -1,10 +1,12 @@
 /**
- * The assistant turn's timeline.
+ * The assistant turn's execution block.
  *
- * A turn is not "some thinking, then some tools, then an answer": thinking and
- * tool calls alternate as the model works, and their order is the only thing
- * that explains the result. So they render in arrival order, one row per step,
- * with the answer below the list.
+ * A turn is not "some thinking, then some tools, then an answer": thinking,
+ * narration and tool calls alternate as the model works, and their order is the
+ * only thing that explains the result. Everything up to the last tool call is
+ * rendered in arrival order inside one foldable block (open while the turn
+ * runs, collapsed once it is history); only the text after the last step is the
+ * answer, shown below the block at full weight.
  *
  * Pairing a call with its completion is done here rather than in the hook: the
  * start and finish events sit at different points in the timeline, and folding
@@ -27,6 +29,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { Markdown } from "@/components/chat/markdown";
 import { Button } from "@/components/ui/button";
 import type { ChatMessage } from "@/hooks/use-chat-socket";
 import type { RunningTool } from "@/lib/api";
@@ -53,6 +56,7 @@ interface ToolCall {
 
 type Item =
   | { kind: "reasoning"; key: string; text: string }
+  | { kind: "text"; key: string; text: string }
   | { kind: "tool"; key: string; call: ToolCall }
   | {
       kind: "notice";
@@ -136,6 +140,15 @@ export function buildTrace(trace: Entry[], streaming: boolean): Item[] {
     if (entry.kind === "reasoning") {
       if (!entry.text.trim()) return;
       items.push({ kind: "reasoning", key: `r-${index}`, text: entry.text });
+      return;
+    }
+    if (entry.kind === "text") {
+      if (!entry.text.trim()) return;
+      // One utterance may arrive as several neighbouring text steps (a step
+      // event between them carries no text); they render as one block.
+      const last = items.at(-1);
+      if (last?.kind === "text") last.text += entry.text;
+      else items.push({ kind: "text", key: `x-${index}`, text: entry.text });
       return;
     }
     const name = toolNameOf(entry);
@@ -565,14 +578,6 @@ function thinkingLabel(ms?: number): string | null {
 }
 
 /**
- * Every step of the turn, oldest first.
- *
- * ``message.trace`` is the stored timeline, so the order is the order the
- * events arrived. The fallback only covers a bubble that has not been through
- * the stream (an optimistic or mock message), where there is nothing but the
- * split fields to go on.
- */
-/**
  * The text of a recorded tool result.
  *
  * A result is a string or, since the backend learned about multimodal tools, a
@@ -599,6 +604,49 @@ function resultText(value: unknown): string | null {
     }
   }
   return parts.join("\n") || null;
+}
+
+/** One entry of the folded execution block: a step row or a line of narration. */
+export type ProcessItem =
+  | { kind: "text"; key: string; text: string; live: boolean }
+  | { kind: "step"; key: string; item: Exclude<Item, { kind: "text" }> };
+
+/**
+ * Split a turn into what happened while it ran and the answer it ended with.
+ *
+ * Text the model wrote *between* tool calls is process: it narrates what it is
+ * doing ("tool_exchanges 只读 metadata，不受影响…"), and showing it after the
+ * answer is the two-zone layout the user did not want. So everything up to and
+ * including the last tool/step event goes inside the folded block, and only the
+ * text after that event is the answer rendered below it. A turn that never
+ * called a tool has no process block: its text is the answer, as before.
+ */
+export function splitProcess(
+  items: Item[],
+  streaming: boolean,
+): { process: ProcessItem[]; answer: string | null } {
+  const lastStep = items.reduce(
+    (at, item, index) => (item.kind === "text" ? at : index),
+    -1,
+  );
+  const process: ProcessItem[] = [];
+  let answer: string | null = null;
+  items.forEach((item, index) => {
+    if (item.kind === "text") {
+      if (index > lastStep) answer = item.text;
+      else process.push({ kind: "text", key: item.key, text: item.text, live: false });
+      return;
+    }
+    process.push({ kind: "step", key: item.key, item });
+  });
+  // While the turn runs, text after the last event may still be narration that
+  // a later tool call will precede; keep it inside the block until the turn ends.
+  if (streaming && answer !== null && lastStep >= 0) {
+    process.push({ kind: "text", key: "x-live", text: answer, live: true });
+    answer = null;
+  }
+  if (lastStep < 0) return { process: [], answer: answer };
+  return { process, answer };
 }
 
 export function Trace({
@@ -634,51 +682,112 @@ export function Trace({
     return extra === "compaction_finished" || extra === "compaction_skipped";
   });
   const duration = thinkingLabel(message.thinkingMs);
+  const { process, answer } = splitProcess(items, streaming);
+
+  const renderStep = (item: Exclude<Item, { kind: "text" }>, index: number) => {
+    if (item.kind === "reasoning") {
+      // Stream only the newest reasoning step; render earlier steps as history.
+      const live = streaming && index === items.length - 1;
+      return (
+        <ReasoningRow
+          key={item.key}
+          text={item.text}
+          duration={index === 0 ? duration : null}
+          live={live}
+        />
+      );
+    }
+    if (item.kind === "tool") {
+      const running = runningTools?.[item.call.key];
+      const live = item.call.status === "running" ? running : undefined;
+      return (
+        <ToolRow
+          key={item.key}
+          call={item.call}
+          running={live}
+          onCancel={
+            live && onCancelTool ? () => onCancelTool(live) : undefined
+          }
+        />
+      );
+    }
+    const extra = String(item.metadata.extra_type ?? "");
+    if (extra === "compaction_started" && compactionSettled) return null;
+    return (
+      <div key={item.key} className="px-1.5 py-1">
+        {extra.startsWith("compaction_") ? (
+          <CompactionNotice content={item.content} metadata={item.metadata} />
+        ) : (
+          <NoticePill content={item.content} metadata={item.metadata} />
+        )}
+      </div>
+    );
+  };
+
+  const tools = process.filter(
+    (entry) => entry.kind === "step" && entry.item.kind === "tool",
+  ).length;
+  const notes = process.filter((entry) => entry.kind === "text").length;
+
+  // Open while the turn runs so the user can watch; folded once it is history.
+  const [open, setOpen] = useState<boolean | null>(null);
+  const expanded = open ?? streaming;
+  const hasProcess = process.length > 0;
 
   return (
-    <div className="mb-2 flex flex-col gap-0.5 border-l border-border/70 pl-2">
-      {items.map((item, index) => {
-        if (item.kind === "reasoning") {
-          // Stream only the newest reasoning step; render earlier steps as history.
-          const live = streaming && index === items.length - 1;
-          return (
-            <ReasoningRow
-              key={item.key}
-              text={item.text}
-              duration={index === 0 ? duration : null}
-              live={live}
+    <>
+      {hasProcess && (
+        <div className="mb-2 overflow-hidden rounded-lg border border-border/70 bg-muted/20">
+          <button
+            type="button"
+            onClick={() => setOpen((prev) => !(prev ?? streaming))}
+            aria-expanded={expanded}
+            className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-left text-[11px] text-muted-foreground transition-colors hover:bg-muted/40"
+          >
+            <ChevronDownIcon
+              className={cn(
+                "size-3 shrink-0 transition-transform",
+                expanded && "rotate-180",
+              )}
             />
-          );
-        }
-        if (item.kind === "tool") {
-          const running = runningTools?.[item.call.key];
-          const live = item.call.status === "running" ? running : undefined;
-          return (
-            <ToolRow
-              key={item.key}
-              call={item.call}
-              running={live}
-              onCancel={
-                live && onCancelTool ? () => onCancelTool(live) : undefined
-              }
-            />
-          );
-        }
-        const extra = String(item.metadata.extra_type ?? "");
-        if (extra === "compaction_started" && compactionSettled) return null;
-        return (
-          <div key={item.key} className="px-1.5 py-1">
-            {extra.startsWith("compaction_") ? (
-              <CompactionNotice
-                content={item.content}
-                metadata={item.metadata}
-              />
+            {streaming ? (
+              <Loader2Icon className="size-3 shrink-0 animate-spin" />
             ) : (
-              <NoticePill content={item.content} metadata={item.metadata} />
+              <CheckIcon className="size-3 shrink-0 text-emerald-600 dark:text-emerald-400" />
             )}
-          </div>
-        );
-      })}
-    </div>
+            <span className="font-medium text-foreground">
+              {streaming ? "执行中" : "执行过程"}
+            </span>
+            <span>· {process.length - notes} 步</span>
+            {tools > 0 && <span>· {tools} 个工具</span>}
+            {notes > 0 && <span>· {notes} 段说明</span>}
+            {duration && <span>· 思考 {duration}</span>}
+          </button>
+          {expanded && (
+            <div className="flex flex-col gap-1 border-t border-border/60 py-1.5 pl-2.5 pr-2">
+              {process.map((entry) => {
+                if (entry.kind === "text") {
+                  return (
+                    <Markdown
+                      key={entry.key}
+                      content={entry.text}
+                      streaming={entry.live}
+                      className="text-[0.85rem] leading-6 text-muted-foreground"
+                    />
+                  );
+                }
+                return renderStep(
+                  entry.item,
+                  items.findIndex((item) => item.key === entry.key),
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+      {answer !== null && answer.trim() ? (
+        <Markdown content={answer} streaming={streaming} />
+      ) : null}
+    </>
   );
 }

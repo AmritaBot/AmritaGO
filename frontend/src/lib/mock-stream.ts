@@ -73,6 +73,18 @@ export function wantsParallelAuditDemo(prompt: string): boolean {
   return /并行|parallel|多个审批|同时审批/i.test(prompt);
 }
 
+/**
+ * Does the prompt ask for the interleaved narration demo?
+ *
+ * Text the model writes *between* tool calls is process narration, and the
+ * bubble folds it into the execution block next to the tool rows. The default
+ * mock turn already does this once; this demo runs three tool rounds with a
+ * paragraph after each, so the folded block has enough to scroll.
+ */
+export function wantsInterleavedDemo(prompt: string): boolean {
+  return /交错|中间消息|interleave/i.test(prompt);
+}
+
 /** Does the prompt ask for the plan-panel demo? */
 export function wantsTodoDemo(prompt: string): boolean {
   return /计划|待办|todo|plan/i.test(prompt);
@@ -480,72 +492,128 @@ export function startMockTurn({
   }
 
   // One call as the runtime reports it: a start event, then the result.
-  const toolId = `mock-call-${Date.now()}`;
-  schedule(
-    () =>
-      onEvent({
-        type: "meta",
-        content: "Calling function mock_tool\n",
-        metadata: {
-          type: "function_call",
-          function_name: "mock_tool",
-          is_done: false,
-          tool_id: toolId,
-          arguments: JSON.stringify({
-            path: "src/amrita_core",
-            pattern: "TODO",
-          }),
-        },
-      }),
-    460,
+  const now = Date.now();
+  const toolId = `mock-call-${now}`;
+
+  /** One tool round: the call opens, runs, closes with a result. */
+  const toolRound = (
+    id: string,
+    name: string,
+    args: Record<string, unknown>,
+    result: string,
+    at: number,
+  ) => {
+    schedule(
+      () =>
+        onEvent({
+          type: "meta",
+          content: `Calling function ${name}\n`,
+          metadata: {
+            type: "function_call",
+            function_name: name,
+            is_done: false,
+            tool_id: id,
+            arguments: JSON.stringify(args),
+          },
+        }),
+      at,
+    );
+    schedule(
+      () =>
+        onEvent({
+          type: "tool_running",
+          tool_id: id,
+          tool: name,
+          timeout: 600,
+          started_at: Date.now() / 1000,
+        }),
+      at + 40,
+    );
+    schedule(
+      () => onEvent({ type: "tool_finished", tool_id: id, outcome: "done" }),
+      at + 160,
+    );
+    schedule(
+      () =>
+        onEvent({
+          type: "meta",
+          content: `Called tool ${name}\n`,
+          metadata: {
+            type: "function_call",
+            function_name: name,
+            is_done: true,
+            tool_id: id,
+            result,
+          },
+        }),
+      at + 160,
+    );
+  };
+
+  /** Narration between tool rounds; streamed like real deltas. */
+  const narration = (text: string, at: number) => {
+    const parts = chunk(text);
+    parts.forEach((piece, index) => {
+      schedule(() => onEvent({ type: "delta", text: piece }), at + index * 24);
+    });
+    return at + parts.length * 24 + 120;
+  };
+
+  const openAt = 460;
+  toolRound(
+    toolId,
+    "mock_tool",
+    { path: "src/amrita_core", pattern: "TODO" },
+    "mock_tool 的返回内容（前端伪造）：\n- 读取了 3 个文件\n- 没有发现问题",
+    openAt,
   );
-  // Keep the mock cancellation window short to exercise its UI.
-  schedule(
-    () =>
-      onEvent({
-        type: "tool_running",
-        tool_id: toolId,
-        tool: "mock_tool",
-        timeout: 600,
-        started_at: Date.now() / 1000,
-      }),
-    470,
-  );
-  schedule(
-    () => onEvent({ type: "tool_finished", tool_id: toolId, outcome: "done" }),
-    520,
-  );
-  schedule(
-    () =>
-      onEvent({
-        type: "meta",
-        content: "Called tool mock_tool\n",
-        metadata: {
-          type: "function_call",
-          function_name: "mock_tool",
-          is_done: true,
-          tool_id: toolId,
-          result:
-            "mock_tool 的返回内容（前端伪造）：\n- 读取了 3 个文件\n- 没有发现问题",
-        },
-      }),
-    520,
-  );
+  let cursor = openAt + 220;
+
+  if (wantsInterleavedDemo(prompt)) {
+    cursor = narration(
+      "`mock_tool` 只读 metadata，所以中间说明不会影响工具的返回。接下来再读一次 CLI，确认导出不会把正文重复打印。",
+      cursor,
+    );
+    toolRound(
+      `mock-call-${now}-2`,
+      "read_file",
+      { path: "backend/app/cli.py", limit: 60 },
+      "lines 170-215：_render_markdown 逐行导出 trace",
+      cursor,
+    );
+    cursor += 220;
+    cursor = narration(
+      "CLI 导出会把正文打印一次，所以它需要跳过 trace 里的 `text` 条目。最后改一下 `cli.py` 再收尾。",
+      cursor,
+    );
+    toolRound(
+      `mock-call-${now}-3`,
+      "file_edit",
+      { path: "backend/app/cli.py", append: false },
+      "edited cli.py +3 -0",
+      cursor,
+    );
+    cursor += 220;
+  }
 
   // Add post-tool reasoning to demonstrate the shared event timeline.
   POST_TOOL_REASONING.forEach((line, index) => {
     schedule(
       () => onEvent({ type: "reasoning", text: `${line}\n` }),
-      560 + index * 90,
+      cursor + index * 90,
     );
   });
 
+  const answerAt = cursor + POST_TOOL_REASONING.length * 90;
   const pieces = chunk(answerFor(prompt));
   pieces.forEach((piece, index) => {
-    schedule(() => onEvent({ type: "delta", text: piece }), 760 + index * 24);
+    schedule(
+      () => onEvent({ type: "delta", text: piece }),
+      answerAt + index * 24,
+    );
   });
 
-  const end = 800 + pieces.length * 24;
+  const end = answerAt + pieces.length * 24;
   schedule(
     () =>
       onEvent({
@@ -559,7 +627,10 @@ export function startMockTurn({
       }),
     end,
   );
-  schedule(() => onEvent(mockDone(end, 1)), end + 60);
+  schedule(
+    () => onEvent(mockDone(end, wantsInterleavedDemo(prompt) ? 3 : 1)),
+    end + 60,
+  );
 }
 
 /** The turn's closing frame; shared by the chat and audit demos. */

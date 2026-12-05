@@ -78,20 +78,23 @@ export interface SessionMeta {
 /**
  * One step of a turn, in the order it arrived.
  *
- * Thinking and tool calls alternate while the model works, so they are stored
- * as one timeline rather than as a reasoning blob plus an event list.
+ * Thinking, text and tool calls alternate while the model works, so they are
+ * stored as one timeline rather than as a reasoning blob plus an event list.
+ * ``text`` steps mirror the answer text at the point it was said; a record
+ * written before they existed has none, and the client places ``content``
+ * after the timeline for those.
  */
 export type TraceStep =
   | { kind: "reasoning"; text: string }
+  | { kind: "text"; text: string }
   | { kind: "event"; content: string; metadata: Record<string, unknown> };
 
 /**
  * Where one step's narration ends inside a turn's text.
  *
  * A step-driven workflow makes the model talk at every step, and each of those
- * talks summarises everything so far. The UI folds everything before the last
- * boundary into a collapsible block, so only the text after it reads as the
- * answer.
+ * talks summarises everything so far. The boundaries let the UI label each
+ * ``text`` step of the timeline with the step that was running.
  */
 export interface AnswerSection {
   step: string;

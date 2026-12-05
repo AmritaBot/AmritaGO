@@ -14,6 +14,10 @@ import { InfoHint } from "@/components/ui/info-hint";
  * shorter word is enough; they are shown as the user would type them.
  */
 const TRIGGERS: { label: string; keywords: string[] }[] = [
+  {
+    label: "工具调用之间穿插说明（可折叠执行过程）",
+    keywords: ["交错", "中间消息", "interleave"],
+  },
   { label: "待办面板", keywords: ["计划", "待办", "todo", "plan"] },
   {
     label: "审批面板（可驳回）",

@@ -198,6 +198,9 @@ def _render_markdown(meta: Any, entries: list[Any]) -> str:
                         "",
                     ]
                 continue
+            if step.get("kind") == "text":
+                # Already printed as ``entry.content`` above.
+                continue
             text = str(step.get("content") or "").strip()
             if not text:
                 continue

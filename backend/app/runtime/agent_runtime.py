@@ -53,6 +53,7 @@ from app.runtime.sessions import (
     save_meta,
     trace_event,
     trace_reasoning,
+    trace_text,
 )
 from app.runtime.stream_hub import StreamChannel
 from app.runtime.tool_limit import for_run
@@ -657,11 +658,13 @@ async def _iter_events(
                 pending_break = False
                 if _needs_break(draft.answer_text, text):
                     draft.answer.append("\n\n")
+                    trace_text(trace, "\n\n")
                     yield {"type": "delta", "text": "\n\n"}
             now = time.time()
             draft.first_delta_at = draft.first_delta_at or now
             draft.last_delta_at = now
             draft.answer.append(text)
+            trace_text(trace, text)
             yield {"type": "delta", "text": text}
 
     if fold_plan is not None and not compaction_reported:

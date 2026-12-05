@@ -57,12 +57,14 @@ class SessionMeta(BaseModel):
 class HistoryEntry(BaseModel):
     """One visible chat bubble, plus the turn's steps in arrival order.
 
-    ``trace`` is the only place a turn's steps are stored. Thinking and tool
-    calls alternate while the model works, and their order is the only thing
-    that explains the result, so splitting them into a reasoning blob plus an
-    event list would lose exactly that. Older files do split them
+    ``trace`` is the only place a turn's steps are stored. Thinking, text and
+    tool calls alternate while the model works, and their order is the only
+    thing that explains the result, so splitting them into a reasoning blob
+    plus an event list would lose exactly that. Older files do split them
     (``reasoning`` / ``events``); :meth:`_migrate_trace` folds those into one
-    timeline on read and the keys are no longer written.
+    timeline on read and the keys are no longer written. ``content`` still
+    holds the answer text alone (it is what the model is sent next turn); the
+    ``text`` steps in the timeline are the same text placed where it was said.
     """
 
     id: str = Field(default_factory=lambda: uuid.uuid4().hex)
@@ -131,6 +133,22 @@ def trace_reasoning(trace: list[dict[str, Any]], text: str) -> None:
         last["text"] = f"{last.get('text') or ''}{text}"
         return
     trace.append({"kind": "reasoning", "text": text})
+
+
+def trace_text(trace: list[dict[str, Any]], text: str) -> None:
+    """Append answer text, extending the utterance that is still open.
+
+    Text only enters the timeline where it belongs: a model round that only
+    called tools writes nothing here, so the next paragraph lands after the
+    tool rows it followed. Like reasoning, streamed chunks join the open step.
+    """
+    if not text:
+        return
+    last = trace[-1] if trace else None
+    if last is not None and last.get("kind") == "text":
+        last["text"] = f"{last.get('text') or ''}{text}"
+        return
+    trace.append({"kind": "text", "text": text})
 
 
 def trace_event(trace: list[dict[str, Any]], content: str, metadata: Mapping[str, Any]) -> None:

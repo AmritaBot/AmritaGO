@@ -16,7 +16,7 @@ import {
 import { toast } from "sonner";
 
 import { Markdown } from "@/components/chat/markdown";
-import { StepNotes, splitSections } from "@/components/chat/step-notes";
+import { splitSections } from "@/components/chat/step-notes";
 import { ChatFooter } from "@/components/chat/chat-footer";
 import { Trace } from "@/components/chat/trace";
 import { AuditPanel } from "@/components/chat/audit-panel";
@@ -40,6 +40,7 @@ import {
 import { api } from "@/lib/api";
 import type { ModelOption, RunningTool, StopMode } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
+import { isMockMode } from "@/lib/mock-stream";
 import { cn } from "@/lib/utils";
 
 /** One file on a prompt; the bubble's list is optional, this is the item. */
@@ -295,8 +296,9 @@ function MessageBubble({
   const [editModel, setEditModel] = useState<string | null>(null);
   const [editUploading, setEditUploading] = useState(false);
   const isUser = message.role === "user";
-  // A step-driven workflow narrates at every step; only the tail is the answer.
-  const { notes, answer } = useMemo(
+  // The copy button copies what the user reads as the answer; the timeline
+  // decides how it is laid out.
+  const { answer } = useMemo(
     () => splitSections(message.content, message.sections),
     [message.content, message.sections],
   );
@@ -552,8 +554,8 @@ function MessageBubble({
 
   return (
     <div className="group min-w-0">
-      {/* Thinking and tool calls are one timeline: the order is the
-            information, so neither is hoisted above the answer. */}
+      {/* Thinking, narration and tool calls are one folded execution block in
+            arrival order; the answer is what came after the last step. */}
       <Trace
         message={message}
         streaming={message.streaming}
@@ -561,13 +563,9 @@ function MessageBubble({
         onCancelTool={onCancelTool}
       />
 
-      <StepNotes notes={notes} streaming={message.streaming} />
-
-      {answer ? (
-        <Markdown content={answer} streaming={message.streaming} />
-      ) : message.streaming && !message.content ? (
+      {!isUser && message.streaming && !message.content && message.trace.length === 0 && (
         <ThinkingIndicator />
-      ) : null}
+      )}
 
       {message.error && (
         <div className="mt-2 flex items-start gap-2 rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive">
@@ -852,7 +850,18 @@ export function ChatView({
    * Context folding now happens inside the turn (``/compact`` is a message),
    * so this component no longer calls the REST endpoint.
    */
+  // Test mode fabricates its turn in the browser, so it needs no model; the
+  // gate would otherwise make a fresh install unable to use it at all.
+  const [mock, setMock] = useState(isMockMode);
+  useEffect(() => {
+    const sync = (event: Event) =>
+      setMock(Boolean((event as CustomEvent).detail));
+    window.addEventListener("amrita:mock-mode", sync);
+    return () => window.removeEventListener("amrita:mock-mode", sync);
+  }, []);
+
   const guard: GuardState = useMemo(() => {
+    if (mock) return { blocked: null, needsModel: false };
     if (models.length === 0) {
       return {
         blocked: "还没有配置模型，先去设置 -> 模型里添加。",
@@ -867,7 +876,7 @@ export function ChatView({
       return { blocked: `正在上传附件（${uploading}）…`, needsModel: false };
     }
     return { blocked: null, needsModel: false };
-  }, [models, activeModel, uploading]);
+  }, [mock, models, activeModel, uploading]);
 
   /**
    * Upload files the way the backend wants them: images as data URLs so a

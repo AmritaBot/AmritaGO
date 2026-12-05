@@ -14,6 +14,7 @@ from app.runtime.sessions import (
     HistoryEntry,
     trace_event,
     trace_reasoning,
+    trace_text,
 )
 
 
@@ -59,6 +60,31 @@ def interleaved_timeline() -> None:
     assert restored.trace == trace, restored.trace
 
 
+def text_between_tools() -> None:
+    """Answer text lands in the timeline where it was said: between tool rows."""
+    trace: list[dict[str, object]] = []
+    trace_text(trace, "先说一句")
+    trace_event(trace, "Called tool shell", {"type": "function_call", "tool_id": "a"})
+    trace_text(trace, "工具跑完了，")
+    trace_text(trace, "继续说")  # streamed chunks join the open utterance
+    trace_reasoning(trace, "想一想")
+    trace_text(trace, "最后一段")
+
+    kinds = [step["kind"] for step in trace]
+    assert kinds == ["text", "event", "text", "reasoning", "text"], trace
+    assert trace[2]["text"] == "工具跑完了，继续说", trace
+    assert trace[4]["text"] == "最后一段", trace
+    # An empty chunk opens nothing.
+    trace_text(trace, "")
+    assert len(trace) == 5, trace
+
+    entry = HistoryEntry(
+        role="assistant", content="先说一句\n\n工具跑完了，继续说\n\n最后一段", trace=trace
+    )
+    restored = HistoryEntry.model_validate_json(entry.model_dump_json())
+    assert restored.trace == trace, restored.trace
+
+
 def roundtrip_json() -> None:
     entry = HistoryEntry(role="assistant", content="")
     trace_reasoning(entry.trace, "只有思考")
@@ -67,5 +93,6 @@ def roundtrip_json() -> None:
 
 legacy_migration()
 interleaved_timeline()
+text_between_tools()
 roundtrip_json()
 print("trace ok")
