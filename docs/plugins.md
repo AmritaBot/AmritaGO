@@ -147,6 +147,7 @@ async def watch_plugin(ctx):
 - 处理器可以写成 `async def` 或普通 `def`；同步函数会被包成可等待的，签名与注解保持不变。
 - 事件对象同时是 `Mapping`，所以旧写法 `event.get("session_id")` 依然可用；也可以用 `event.session_id` 属性访问。
 - 运行时自己发出的事件：`run_start`（`session_id`、`agent`、`preset`）、`run_end`（`session_id`、`agent`、`workflow`、`error`）、`message_modify`（`session_id`、`entry_id`、`previous`、`content`、`removed_entries`、`removed_messages`、`context_messages`）。插件也可以自定义事件名，并通过 `app.runtime.events.emit` 触发。
+- `run_end` 带 `error` 表示这一轮以失败结束（模型请求重试用尽，或不可重试的错误）。失败轮**同样会落盘**：提示词和已完成的工具调用对写入 `context.json`，历史里保留一条带 `error` 的 assistant 条目，`trace` 里有已完成的工具轮。不要假设 `error` 非空就代表本轮没有产生任何记录。
 
 插件卸载时，运行时会把它的处理器从 AmritaSense 的注册表里删掉——注册表是进程级的，不清理的话停用插件后回调仍会指向已经失效的上下文。处理器在插件 `yield` 之后的清理代码跑完才移除，所以清理阶段仍能收到事件。
 

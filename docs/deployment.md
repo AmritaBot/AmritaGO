@@ -112,6 +112,8 @@ cd backend
 uv run python -m app
 ```
 
+分离模式下页面由 `bun run dev`（默认 `http://localhost:5173`）提供，它把 `/api` 和 WebSocket 代理到后端。若直接访问后端 `:8000` 而尚未执行 `bun run build`，页面会返回 **500**「未找到 AmritaGO WebUI！」而不是 404，以区别于路由不存在；构建一次前端即可消除。
+
 ## 构建发布包
 
 从仓库根目录运行打包脚本，它按顺序构建前端、打包后端，并在结束后清理临时文件：
