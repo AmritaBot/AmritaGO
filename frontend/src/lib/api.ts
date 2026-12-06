@@ -566,6 +566,8 @@ export interface Workspace {
   name: string;
   path: string;
   added_at: number;
+  /** Wall clock of the last turn or switch here; 0 when never used. */
+  last_used: number;
 }
 
 export interface MCPServer {

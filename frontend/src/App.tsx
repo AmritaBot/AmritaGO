@@ -383,6 +383,15 @@ export default function App() {
     }
   };
 
+  const unarchiveActive = async () => {
+    if (activeId === null) return;
+    try {
+      await archiveSession(activeId, false);
+    } catch (error) {
+      toast.error(`取消归档失败：${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+
   const branchSession = async (source: SessionMeta) => {
     const created = await api.branchSession(source.id);
     setSessions((prev) => [created, ...prev]);
@@ -434,6 +443,7 @@ export default function App() {
           workspaces={workspaces.map((item) => ({
             name: item.name,
             path: item.path,
+            last_used: item.last_used,
           }))}
           activeWorkspace={active?.workspace ?? activeWorkspace}
           activeId={activeId}
@@ -557,6 +567,7 @@ export default function App() {
             key={activeId}
             sessionId={activeId}
             readOnly={activeArchived}
+            onUnarchive={() => void unarchiveActive()}
             onTitleHint={(title) =>
               setSessions((prev) =>
                 prev.map((session) =>

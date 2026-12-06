@@ -15,7 +15,7 @@
  * the wrong row is easy, and a side bar is not the place to lose a transcript.
  */
 
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArchiveIcon,
   ArchiveRestoreIcon,
@@ -36,6 +36,9 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import type { SessionMeta } from "@/lib/api";
 import { cn, relativeTime } from "@/lib/utils";
 import { APP_VERSION } from "@/lib/version";
+
+// Workspaces untouched for this long start folded; `last_used === 0` is exempt.
+const IDLE_MS = 24 * 60 * 60 * 1000;
 
 function SessionRow({
   session,
@@ -258,15 +261,16 @@ interface WorkspaceGroup {
 /**
  * Bucket sessions by workspace.
  *
- * Registry order is kept so the list does not reshuffle whenever a session
- * answers; workspaces that are no longer registered (or a session pointing at
- * a directory that was removed) still get a group of their own instead of
+ * The list arrives in backend order, most recently used first, and that order
+ * is kept so the list does not reshuffle whenever a session answers;
+ * workspaces that are no longer registered (or a session pointing at a
+ * directory that was removed) still get a group of their own instead of
  * disappearing. Sessions without a stored workspace belong to the default one,
  * which is what the backend falls back to.
  */
 function groupByWorkspace(
   sessions: SessionMeta[],
-  workspaces: { name: string; path: string }[],
+  workspaces: { name: string; path: string; last_used: number }[],
 ): WorkspaceGroup[] {
   const groups: WorkspaceGroup[] = workspaces.map((item) => ({
     path: item.path,
@@ -323,7 +327,8 @@ export function SessionSidebar({
 }: {
   sessions: SessionMeta[];
   archived: SessionMeta[];
-  workspaces: { name: string; path: string }[];
+  /** Registry order is already most-recently-used first. */
+  workspaces: { name: string; path: string; last_used: number }[];
   /** Workspace of the open conversation, so its group can be marked. */
   activeWorkspace: string | null;
   activeId: string | null;
@@ -348,6 +353,19 @@ export function SessionSidebar({
   const [showArchive, setShowArchive] = useState(false);
   // Collapsed groups, by path; expanded is the default.
   const [collapsed, setCollapsed] = useState<string[]>([]);
+  // One-shot: on first load fold workspaces idle for over IDLE_MS. Manual
+  // toggles afterwards are never overridden.
+  const autoCollapsed = useRef(false);
+  useEffect(() => {
+    if (autoCollapsed.current || workspaces.length === 0) return;
+    autoCollapsed.current = true;
+    const now = Date.now();
+    // Backend timestamps are seconds; JS works in milliseconds.
+    const idle = workspaces
+      .filter((item) => item.last_used > 0 && now - item.last_used * 1000 > IDLE_MS)
+      .map((item) => item.path);
+    if (idle.length > 0) setCollapsed((prev) => [...prev, ...idle]);
+  }, [workspaces]);
   // Multi-select mode: rows grow checkboxes only while this is on.
   const [selecting, setSelecting] = useState(false);
   // Live and archived selections are mutually exclusive, so the bulk bar offers one action.

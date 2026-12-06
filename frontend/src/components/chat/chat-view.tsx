@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
+  ArchiveIcon,
   ArrowDownIcon,
   ArrowUpRightIcon,
   CircleAlertIcon,
@@ -729,12 +730,15 @@ export function ChatView({
   onOpenSettings,
   onBranch,
   onRunningChange,
+  onUnarchive,
   readOnly = false,
 }: {
   sessionId: string;
   onTitleHint: (title: string) => void;
-  /** Archived session: view only, no sending, editing, forking or retries. */
+  /** Archived session: view only; the composer and footer are not rendered. */
   readOnly?: boolean;
+  /** Restore an archived session; only shown on the read-only banner. */
+  onUnarchive?: () => void;
   workspaces: WorkspaceOption[];
   activeWorkspace: string | null;
   agents: AgentOption[];
@@ -1093,6 +1097,22 @@ export function ChatView({
         )}
       </div>
 
+      {readOnly ? (
+        <div className="flex shrink-0 items-center gap-3 border-t border-border bg-muted/40 px-4 py-3 text-sm text-muted-foreground">
+          <ArchiveIcon className="size-4 shrink-0" />
+          <span>会话已归档 · 只读</span>
+          {onUnarchive && (
+            <Button
+              variant="outline"
+              size="sm"
+              className="ml-auto"
+              onClick={onUnarchive}
+            >
+              取消归档
+            </Button>
+          )}
+        </div>
+      ) : (
       <div className="shrink-0">
         <AuditPanel requests={pendingConfirms} onSubmit={sendConfirm} />
         {limitRequest && (
@@ -1108,7 +1128,6 @@ export function ChatView({
         <TodoPanel todos={todos} onClear={clearTodos} />
         <Composer
           busy={busy}
-          readOnly={readOnly}
           stopping={stopping}
           pendingPrompt={queuedPrompt}
           inject={injectCapability}
@@ -1162,6 +1181,7 @@ export function ChatView({
           }}
         />
       </div>
+      )}
       <PromptDialog
         open={cancelTarget !== null}
         onOpenChange={(open) => {

@@ -694,6 +694,9 @@ async def activate_workspace(payload: WorkspacePayload) -> dict[str, Any]:
     settings = await load_settings()
     settings.active_workspace = entry["path"]
     await save_settings(settings)
+    from app.core.workspaces import touch_workspace
+
+    await touch_workspace(entry["path"])
     return entry
 
 
@@ -1163,6 +1166,9 @@ async def post_session(payload: SessionCreateRequest) -> dict[str, Any]:
         agent=payload.agent or settings.active_agent,
         model=payload.model or settings.active_model,
     )
+    from app.core.workspaces import touch_workspace
+
+    await touch_workspace(meta.workspace)
     return {**meta.model_dump(), "running": False}
 
 
@@ -1213,6 +1219,10 @@ async def set_session_settings(session_id: str, payload: SessionConfigRequest) -
     )
     if meta is None:
         raise HTTPException(status_code=404, detail="session not found")
+    if workspace is not None:
+        from app.core.workspaces import touch_workspace
+
+        await touch_workspace(workspace)
     return {**meta.model_dump(), "running": HUB.busy(meta.id)}
 
 
@@ -1752,6 +1762,9 @@ async def chat_socket(websocket: WebSocket) -> None:
                     "active_agent": meta.agent or settings.active_agent,
                 }
             )
+            from app.core.workspaces import touch_workspace
+
+            await touch_workspace(run_settings.active_workspace)
             # Handle registered commands before checking model availability.
             resolved: ModelPreset | None = None
             model_key: str | None = None

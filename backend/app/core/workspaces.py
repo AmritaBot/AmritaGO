@@ -20,6 +20,8 @@ class Workspace(BaseModel):
     name: str
     path: str
     added_at: float
+    # Wall clock of the last turn, session or default switch in this directory.
+    last_used: float = 0
 
 
 def _forbidden(path: Path) -> bool:
@@ -74,7 +76,33 @@ def _save_sync(items: list[Workspace]) -> None:
 
 async def list_workspaces() -> list[dict]:
     items = await asyncio.to_thread(_load_sync)
+    # Most recently used first; ties keep registry order, never-touched ones sink.
+    items.sort(key=lambda w: w.last_used, reverse=True)
     return [w.model_dump() for w in items]
+
+
+async def touch_workspace(raw: str | None) -> None:
+    """Stamp a workspace as used so the sidebar can order by recency.
+
+    Best effort: a missing registry file or an unregistered path must not fail
+    the turn that triggered it.
+    """
+    if not raw:
+        return
+
+    def _touch() -> None:
+        resolved = str(Path(raw).expanduser().resolve())
+        items = _load_sync()
+        for item in items:
+            if item.path == resolved:
+                item.last_used = time.time()
+                _save_sync(items)
+                return
+
+    try:
+        await asyncio.to_thread(_touch)
+    except (OSError, ValueError):
+        return
 
 
 async def add_workspace(raw: str) -> dict:
