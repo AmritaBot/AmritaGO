@@ -209,7 +209,9 @@ function CoreTuning({
           }
           const numeric = Number(value);
           if (item.kind === "percent") {
-            const percent = Math.round((Number.isFinite(numeric) ? numeric : 0) * 100);
+            const percent = Math.round(
+              (Number.isFinite(numeric) ? numeric : 0) * 100,
+            );
             return (
               <div
                 key={item.path}
@@ -258,7 +260,9 @@ function CoreTuning({
                   onChange={(event) =>
                     onChange(
                       item.path,
-                      event.target.value === "" ? null : Number(event.target.value),
+                      event.target.value === ""
+                        ? null
+                        : Number(event.target.value),
                     )
                   }
                   className="h-7 w-24 text-xs"

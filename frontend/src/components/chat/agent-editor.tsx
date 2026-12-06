@@ -419,10 +419,11 @@ export function AgentEditor({
                       即限制为只读；不写表示 三种权限都可用。
                     </span>
                     <span>
-                      <code>thinking</code> 控制这个预设是否向服务商请求原生思考：
+                      <code>thinking</code>{" "}
+                      控制这个预设是否向服务商请求原生思考：
                       不写跟随模型自己的开关，写 <code>false</code> 连
-                      <code>thinking_effort</code> 一起不发，写 <code>true</code>{" "}
-                      则强制开启——模型不支持时会报错。
+                      <code>thinking_effort</code> 一起不发，写{" "}
+                      <code>true</code> 则强制开启——模型不支持时会报错。
                     </span>
                     <span>
                       <code>memory: session</code> 挂载一个会话临时目录 （

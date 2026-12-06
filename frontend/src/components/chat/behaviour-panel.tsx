@@ -69,9 +69,7 @@ export function BehaviourPanel({
   const [retryEnabled, setRetryEnabled] = useState(
     settings.request_retry_enabled ?? true,
   );
-  const [retryMax, setRetryMax] = useState(
-    text(settings.request_retry_max, 2),
-  );
+  const [retryMax, setRetryMax] = useState(text(settings.request_retry_max, 2));
   const [saving, setSaving] = useState(false);
 
   const save = async (patch: Partial<AppSettings>) => {
@@ -290,9 +288,11 @@ export function BehaviourPanel({
           <h3 className="text-sm font-medium">请求失败时</h3>
           <InfoHint label="重试说明">
             模型请求因<strong>限流、超时、连接失败或服务商 5xx</strong>
-            而失败时，从失败的那次请求重试，本轮<strong>已完成的工具调用保留</strong>
+            而失败时，从失败的那次请求重试，本轮
+            <strong>已完成的工具调用保留</strong>
             、不会重复执行。
-            <strong>不重试</strong>的情况：API Key 无效、模型不支持的内容、上下文超限——重试也不会改变结果。
+            <strong>不重试</strong>的情况：API Key
+            无效、模型不支持的内容、上下文超限——重试也不会改变结果。
             重试用尽后本轮直接失败，已完成的进度会保存，下一轮在此基础上继续；
             不会再回退成一段没有工具上下文的替代回答。
           </InfoHint>
@@ -340,8 +340,8 @@ export function BehaviourPanel({
         </div>
 
         <p className="text-xs text-muted-foreground">
-          首次失败后再试的次数，<code>0</code> 等同于关闭。每次重试前会短暂退避，
-          对话里会显示「正在重试」提示。
+          首次失败后再试的次数，<code>0</code>{" "}
+          等同于关闭。每次重试前会短暂退避， 对话里会显示「正在重试」提示。
         </p>
       </section>
 

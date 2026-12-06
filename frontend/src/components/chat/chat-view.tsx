@@ -383,7 +383,9 @@ function MessageBubble({
             ]);
           }
         } catch (error) {
-          toast.error(`${file.name}: ${String(error).replace(/^Error:\s*/, "")}`);
+          toast.error(
+            `${file.name}: ${String(error).replace(/^Error:\s*/, "")}`,
+          );
         }
       }
       setEditUploading(false);
@@ -465,7 +467,11 @@ function MessageBubble({
               </select>
             )}
             <span className="ml-auto flex items-center gap-1.5">
-              <Button variant="ghost" size="sm" onClick={() => setEditing(false)}>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setEditing(false)}
+              >
                 取消
               </Button>
               <Button
@@ -564,9 +570,10 @@ function MessageBubble({
         onCancelTool={onCancelTool}
       />
 
-      {!isUser && message.streaming && !message.content && message.trace.length === 0 && (
-        <ThinkingIndicator />
-      )}
+      {!isUser &&
+        message.streaming &&
+        !message.content &&
+        message.trace.length === 0 && <ThinkingIndicator />}
 
       {message.error && (
         <div className="mt-2 flex items-start gap-2 rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive">
@@ -1113,74 +1120,74 @@ export function ChatView({
           )}
         </div>
       ) : (
-      <div className="shrink-0">
-        <AuditPanel requests={pendingConfirms} onSubmit={sendConfirm} />
-        {limitRequest && (
-          <ToolLimitCard
-            budget={limitRequest.budget}
-            extension={limitRequest.extension}
-            timeout={limitRequest.timeout}
-            onContinue={() => resolveLimit("continue")}
-            onGraceful={() => resolveLimit("graceful")}
-            onAbort={() => resolveLimit("abort")}
+        <div className="shrink-0">
+          <AuditPanel requests={pendingConfirms} onSubmit={sendConfirm} />
+          {limitRequest && (
+            <ToolLimitCard
+              budget={limitRequest.budget}
+              extension={limitRequest.extension}
+              timeout={limitRequest.timeout}
+              onContinue={() => resolveLimit("continue")}
+              onGraceful={() => resolveLimit("graceful")}
+              onAbort={() => resolveLimit("abort")}
+            />
+          )}
+          <TodoPanel todos={todos} onClear={clearTodos} />
+          <Composer
+            busy={busy}
+            stopping={stopping}
+            pendingPrompt={queuedPrompt}
+            inject={injectCapability}
+            seed={revokedDraft}
+            onSeedConsumed={clearRevokedDraft}
+            workspaces={workspaces}
+            activeWorkspace={activeWorkspace}
+            agents={agents}
+            activeAgent={activeAgent}
+            models={models}
+            activeModel={activeModel}
+            permission={effectivePermission}
+            allowedPermissions={allowedPermissions}
+            attachments={pending}
+            guard={guard}
+            onSend={submit}
+            onStop={stop}
+            onRevoke={revokePrompt}
+            onAttach={(files) => {
+              void attach(files);
+            }}
+            onRemoveAttachment={(id) =>
+              setPending((prev) => prev.filter((item) => item.id !== id))
+            }
+            onSelectWorkspace={onSelectWorkspace}
+            onAddWorkspace={onAddWorkspace}
+            onSelectAgent={onSelectAgent}
+            onSelectModel={onSelectModel}
+            onSelectPermission={setPermission}
+            commands={commands}
+            onConfigureModel={(key, patch) => {
+              void configureModel(key, patch);
+            }}
+            onCommand={(name) => {
+              // Handle local commands here; the composer sends backend commands as messages.
+              if (name === "model") onOpenSettings("providers");
+              if (name === "blocked") toast.error(guard.blocked ?? "无法发送");
+            }}
           />
-        )}
-        <TodoPanel todos={todos} onClear={clearTodos} />
-        <Composer
-          busy={busy}
-          stopping={stopping}
-          pendingPrompt={queuedPrompt}
-          inject={injectCapability}
-          seed={revokedDraft}
-          onSeedConsumed={clearRevokedDraft}
-          workspaces={workspaces}
-          activeWorkspace={activeWorkspace}
-          agents={agents}
-          activeAgent={activeAgent}
-          models={models}
-          activeModel={activeModel}
-          permission={effectivePermission}
-          allowedPermissions={allowedPermissions}
-          attachments={pending}
-          guard={guard}
-          onSend={submit}
-          onStop={stop}
-          onRevoke={revokePrompt}
-          onAttach={(files) => {
-            void attach(files);
-          }}
-          onRemoveAttachment={(id) =>
-            setPending((prev) => prev.filter((item) => item.id !== id))
-          }
-          onSelectWorkspace={onSelectWorkspace}
-          onAddWorkspace={onAddWorkspace}
-          onSelectAgent={onSelectAgent}
-          onSelectModel={onSelectModel}
-          onSelectPermission={setPermission}
-          commands={commands}
-          onConfigureModel={(key, patch) => {
-            void configureModel(key, patch);
-          }}
-          onCommand={(name) => {
-            // Handle local commands here; the composer sends backend commands as messages.
-            if (name === "model") onOpenSettings("providers");
-            if (name === "blocked") toast.error(guard.blocked ?? "无法发送");
-          }}
-        />
-        <ChatFooter
-          busy={busy}
-          plan={plan}
-          live={liveUsage}
-          last={lastUsage}
-          totals={totals}
-          connection={connection}
-          contextMessages={contextMessages}
-          onReload={() => {
-            void reload();
-            toast.success("已重新载入");
-          }}
-        />
-      </div>
+          <ChatFooter
+            busy={busy}
+            plan={plan}
+            live={liveUsage}
+            last={lastUsage}
+            totals={totals}
+            connection={connection}
+            contextMessages={contextMessages}
+            onReload={() => {
+              void reload();
+              toast.success("已重新载入");
+            }}
+          />
+        </div>
       )}
       <PromptDialog
         open={cancelTarget !== null}

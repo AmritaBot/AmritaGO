@@ -89,7 +89,12 @@ function FaskillOptions({
   const save = async () => {
     const timeout = Number(scriptTimeout);
     const size = Number(cacheSize);
-    if (!Number.isFinite(timeout) || timeout < 1 || !Number.isFinite(size) || size < 1) {
+    if (
+      !Number.isFinite(timeout) ||
+      timeout < 1 ||
+      !Number.isFinite(size) ||
+      size < 1
+    ) {
       toast.error("脚本超时和缓存数量都要是正整数");
       return;
     }
@@ -158,7 +163,12 @@ function FaskillOptions({
         <span className="text-[11px] text-muted-foreground">
           改动在下一次技能发现时生效。
         </span>
-        <Button size="sm" variant="outline" disabled={saving} onClick={() => void save()}>
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={saving}
+          onClick={() => void save()}
+        >
           保存
         </Button>
       </div>
@@ -203,15 +213,21 @@ export function SettingsDialog({
   const reload = useCallback(async () => {
     setLoading(true);
     try {
-      const [loadedSettings, providerList, skillList, mcpList, agentList, wsList] =
-        await Promise.all([
-          api.getSettings(),
-          api.listProviders(),
-          api.listSkills(),
-          api.listMcp(),
-          api.listAgents(),
-          api.listWorkspaces(),
-        ]);
+      const [
+        loadedSettings,
+        providerList,
+        skillList,
+        mcpList,
+        agentList,
+        wsList,
+      ] = await Promise.all([
+        api.getSettings(),
+        api.listProviders(),
+        api.listSkills(),
+        api.listMcp(),
+        api.listAgents(),
+        api.listWorkspaces(),
+      ]);
       setSettings(loadedSettings);
       setProviders(providerList.providers);
       setModels(providerList.models);

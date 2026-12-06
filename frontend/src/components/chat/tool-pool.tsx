@@ -275,7 +275,9 @@ export function ToolPool({
                 <Checkbox
                   checked={allOn}
                   indeterminate={!allOn && !noneOn}
-                  onCheckedChange={(value) => toggleGroup(group, value === true)}
+                  onCheckedChange={(value) =>
+                    toggleGroup(group, value === true)
+                  }
                   aria-label={`启用 ${group.label} 的全部工具`}
                 />
                 <Icon className="size-4 shrink-0 text-muted-foreground" />
@@ -321,7 +323,9 @@ export function ToolPool({
                             checked={tool.enabled}
                             disabled={busy}
                             aria-label={`启用 ${tool.name}`}
-                            onCheckedChange={(value) => toggleTool(tool, value === true)}
+                            onCheckedChange={(value) =>
+                              toggleTool(tool, value === true)
+                            }
                           />
                           <span className="min-w-0 flex-1">
                             <span className="flex flex-wrap items-baseline gap-x-2">

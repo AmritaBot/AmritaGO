@@ -294,7 +294,10 @@ export function ProviderPanel({
       return;
     }
     try {
-      await api.updateProviderModel(selected, { ...modelDraft, id: editingModel });
+      await api.updateProviderModel(selected, {
+        ...modelDraft,
+        id: editingModel,
+      });
       setModelDraft(EMPTY_MODEL);
       setEditingModel(null);
       reload();
@@ -601,7 +604,8 @@ export function ProviderPanel({
                     )}
                   </span>
                   <span className="block text-[11px] text-muted-foreground">
-                    ctx {entry.max_context ?? "默认窗口"} · out {entry.max_output}
+                    ctx {entry.max_context ?? "默认窗口"} · out{" "}
+                    {entry.max_output}
                     {entry.price_in !== null &&
                       ` · ${entry.price_in}/${entry.price_out} ${entry.currency}`}
                   </span>

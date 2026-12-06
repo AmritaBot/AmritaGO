@@ -388,7 +388,9 @@ export default function App() {
     try {
       await archiveSession(activeId, false);
     } catch (error) {
-      toast.error(`取消归档失败：${error instanceof Error ? error.message : String(error)}`);
+      toast.error(
+        `取消归档失败：${error instanceof Error ? error.message : String(error)}`,
+      );
     }
   };
 
