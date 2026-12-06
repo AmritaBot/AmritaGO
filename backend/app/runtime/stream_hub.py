@@ -179,3 +179,36 @@ class StreamHub:
 
 
 HUB = StreamHub()
+
+
+class Notifiers:
+    """Sockets currently viewing a session, for frames sent outside any run.
+
+    A stream closes with `done`, so anything that lands later (a title the
+    model wrote after the answer) cannot go through the channel. Senders are
+    plain async callables so this module stays free of the WebSocket type.
+    """
+
+    def __init__(self) -> None:
+        self._by_session: dict[str, set[Any]] = {}
+
+    def bind(self, session_id: str, send: Any) -> None:
+        self._by_session.setdefault(session_id, set()).add(send)
+
+    def unbind(self, session_id: str, send: Any) -> None:
+        senders = self._by_session.get(session_id)
+        if not senders:
+            return
+        senders.discard(send)
+        if not senders:
+            self._by_session.pop(session_id, None)
+
+    async def notify(self, session_id: str, frame: str) -> None:
+        for send in list(self._by_session.get(session_id, ())):
+            try:
+                await send(frame)
+            except Exception:
+                self.unbind(session_id, send)
+
+
+NOTIFY = Notifiers()

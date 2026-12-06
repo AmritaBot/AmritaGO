@@ -298,7 +298,10 @@ export function useChatSocket(sessionId: string | null) {
               ...message,
               content: message.content + text,
               reasoning: message.reasoning + reasoning,
-              trace: appendReasoning(appendText(message.trace, text), reasoning),
+              trace: appendReasoning(
+                appendText(message.trace, text),
+                reasoning,
+              ),
               thinkingMs: thinking > 0 ? thinking : message.thinkingMs,
             }
           : message,
@@ -388,6 +391,14 @@ export function useChatSocket(sessionId: string | null) {
     [flush, settleThinking, updateBusy],
   );
 
+  /** A title set server-side (first-turn generation or `/re-title`) reaches the sidebar this way. */
+  const announceTitle = useCallback((title: string) => {
+    window.dispatchEvent(
+      new CustomEvent("amrita:session-title", {
+        detail: { sessionId: sessionRef.current, title },
+      }),
+    );
+  }, []);
   const handleEvent = useCallback(
     (event: StreamEvent) => {
       switch (event.type) {
@@ -614,13 +625,7 @@ export function useChatSocket(sessionId: string | null) {
               }),
             );
           }
-          if (event.title) {
-            window.dispatchEvent(
-              new CustomEvent("amrita:session-title", {
-                detail: { sessionId: sessionRef.current, title: event.title },
-              }),
-            );
-          }
+          if (event.title) announceTitle(event.title);
           break;
         }
         case "queued": {
@@ -714,19 +719,17 @@ export function useChatSocket(sessionId: string | null) {
               }),
             );
           }
-          if (event.title) {
-            window.dispatchEvent(
-              new CustomEvent("amrita:session-title", {
-                detail: { sessionId: sessionRef.current, title: event.title },
-              }),
-            );
-          }
+          if (event.title) announceTitle(event.title);
           // A resend deferred by an edit runs now that the run is closed.
           const after = afterDoneRef.current;
           afterDoneRef.current = null;
           after?.();
           break;
         }
+        // Sent outside any run (a late model-written title); carries no turn state.
+        case "title":
+          if (event.title) announceTitle(event.title);
+          break;
         case "pong":
           break;
         default:
@@ -734,6 +737,7 @@ export function useChatSocket(sessionId: string | null) {
       }
     },
     [
+      announceTitle,
       clearTimer,
       ensureAssistant,
       finalizeAssistant,
@@ -795,47 +799,47 @@ export function useChatSocket(sessionId: string | null) {
   }, []);
 
   /**
- * Place a turn's answer text into its timeline.
- *
- * Turns recorded before text steps existed hold only thinking and events; the
- * answer is in `content` with a boundary per step event. Each step event
- * closed the narration written before it, so the text up to that boundary
- * belongs right above the event; whatever follows the last boundary is the
- * answer and goes at the end. Records that already carry text steps are
- * returned untouched.
- */
-function placeText(
-  trace: TraceEntry[],
-  content: string,
-  sections: AnswerSection[],
-): TraceEntry[] {
-  if (!content.trim() || trace.some((step) => step.kind === "text")) {
-    return trace;
-  }
-  const cuts = [...sections].sort((a, b) => a.end - b.end);
-  const placed: TraceEntry[] = [];
-  let cursor = 0;
-  let cut = 0;
-  const pushText = (end: number) => {
-    const text = content.slice(cursor, end);
-    cursor = end;
-    if (text.trim()) placed.push({ kind: "text", text });
-  };
-  for (const step of trace) {
-    const isStepEvent =
-      step.kind === "event" &&
-      String(step.metadata.type ?? "").startsWith("step");
-    if (isStepEvent && cut < cuts.length) {
-      pushText(cuts[cut].end);
-      cut += 1;
+   * Place a turn's answer text into its timeline.
+   *
+   * Turns recorded before text steps existed hold only thinking and events; the
+   * answer is in `content` with a boundary per step event. Each step event
+   * closed the narration written before it, so the text up to that boundary
+   * belongs right above the event; whatever follows the last boundary is the
+   * answer and goes at the end. Records that already carry text steps are
+   * returned untouched.
+   */
+  function placeText(
+    trace: TraceEntry[],
+    content: string,
+    sections: AnswerSection[],
+  ): TraceEntry[] {
+    if (!content.trim() || trace.some((step) => step.kind === "text")) {
+      return trace;
     }
-    placed.push(step);
+    const cuts = [...sections].sort((a, b) => a.end - b.end);
+    const placed: TraceEntry[] = [];
+    let cursor = 0;
+    let cut = 0;
+    const pushText = (end: number) => {
+      const text = content.slice(cursor, end);
+      cursor = end;
+      if (text.trim()) placed.push({ kind: "text", text });
+    };
+    for (const step of trace) {
+      const isStepEvent =
+        step.kind === "event" &&
+        String(step.metadata.type ?? "").startsWith("step");
+      if (isStepEvent && cut < cuts.length) {
+        pushText(cuts[cut].end);
+        cut += 1;
+      }
+      placed.push(step);
+    }
+    pushText(content.length);
+    return placed;
   }
-  pushText(content.length);
-  return placed;
-}
 
-/** Load persisted history, then open the socket. */
+  /** Load persisted history, then open the socket. */
   const loadSession = useCallback(
     async (id: string) => {
       clearTimer();
@@ -876,7 +880,11 @@ function placeText(
             )
             .map((entry) => {
               const steps = entry.trace ?? [];
-              const trace = placeText(steps, entry.content, entry.sections ?? []);
+              const trace = placeText(
+                steps,
+                entry.content,
+                entry.sections ?? [],
+              );
               return {
                 id: entry.id,
                 role: entry.role as "user" | "assistant",

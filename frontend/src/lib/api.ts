@@ -673,7 +673,12 @@ export type StreamEvent =
         requests: number;
       };
     }
-  | { type: "error"; message: string; entry_id?: string | null; progress_saved?: boolean }
+  | {
+      type: "error";
+      message: string;
+      entry_id?: string | null;
+      progress_saved?: boolean;
+    }
   // A turn is persisted, but the stream stays open when a queued message follows.
   | {
       type: "turn_end";
@@ -715,6 +720,8 @@ export type StreamEvent =
       agent?: string;
       stopped?: boolean;
     }
+  // Outside any run: a model-written title, once it is ready.
+  | { type: "title"; title: string }
   | { type: "pong" };
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -1058,10 +1065,13 @@ export const api = {
     request<{ ok: boolean }>(`/sessions/${id}`, { method: "DELETE" }),
   /** Archive several sessions; returns the ones updated and the ones not found. */
   archiveSessions: (ids: string[]) =>
-    request<{ sessions: SessionMeta[]; missing: string[] }>("/sessions/archive", {
-      method: "POST",
-      body: JSON.stringify({ ids }),
-    }),
+    request<{ sessions: SessionMeta[]; missing: string[] }>(
+      "/sessions/archive",
+      {
+        method: "POST",
+        body: JSON.stringify({ ids }),
+      },
+    ),
   /** Delete several sessions; returns the ids removed and the ones not found. */
   deleteSessions: (ids: string[]) =>
     request<{ deleted: string[]; missing: string[] }>("/sessions/delete", {

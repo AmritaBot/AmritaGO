@@ -31,6 +31,7 @@ from amrita_core.tools.manager import MultiToolsManager
 from amrita_core.tools.mcp import MultiClientManager
 from amrita_core.types import Function, MemoryModel, Message, ModelPreset, ToolCall, ToolResult
 from amrita_core.types.preset import ThinkingConfig, resolve_max_context
+from amrita_core.usage import SessionUsageProxy
 from amrita_sense.logging import logger
 
 from app.agents import AgentPreset
@@ -44,6 +45,7 @@ from app.runtime.agent_retry import EXCEPTION_IGNORED, make_retry_middleware, ro
 from app.runtime.attachments import build_user_content
 from app.runtime.billing import SessionBillingBackend, TurnUsage, summarize
 from app.runtime.commands import COMMANDS, CommandContext, CommandMatch
+from app.runtime.session_title import apply_title, generate_title
 from app.runtime.sessions import (
     HistoryEntry,
     append_history,
@@ -442,6 +444,31 @@ def _title_of(prompt: str) -> str:
     return ""
 
 
+# Strong references: a detached task with no owner can be collected before it ends.
+_background: set[asyncio.Task[None]] = set()
+
+
+def spawn_title_refresh(*, session_id: str, fallback: str, preset: ModelPreset) -> None:
+    """Replace a first-turn fallback title in the background.
+
+    Detached on purpose: the turn's `done` may already have gone out, so the
+    result travels through `NOTIFY` rather than the run's channel.
+    """
+    ledger = SessionUsageProxy(session_id=session_id, stream_id=f"title:{session_id}")
+
+    async def _run() -> None:
+        memory = await load_context(session_id)
+        title, usage = await generate_title(memory.messages, preset=preset, ledger=ledger)
+        if title:
+            await apply_title(session_id, title, only_if=fallback, usage=usage)
+        elif usage is not None:
+            await record_turn_usage(session_id, usage)
+
+    task = asyncio.get_running_loop().create_task(_run())
+    _background.add(task)
+    task.add_done_callback(_background.discard)
+
+
 def _error_text(exc: BaseException) -> str:
     """The failure plus every cause behind it.
 
@@ -531,6 +558,7 @@ def _compaction_outcome(
                 "folded": folded,
                 "kept": kept,
                 "summary_chars": len(summary),
+                "summary": summary,
             },
         }
     return {
@@ -833,19 +861,32 @@ async def _iter_events(
         draft.history_written = True
 
     totals, meta = await record_turn_usage(session_id, usage)
-    if meta is not None:
-        if meta.title in {"", "新会话"}:
-            title = _title_of(user_input)
-            if title:
-                meta.title = title
-        meta.preset = preset.name
-        meta.agent = agent_name
-        await save_meta(meta)
-
     draft.committed = True
     # Graceful stops do not cancel the turn; the strategy's round-boundary flag records them.
     if channel is not None and channel.stop_requested:
         draft.stopped = True
+    fallback_title: str | None = None
+    if meta is not None:
+        if meta.title in {"", "新会话"}:
+            fallback_title = _title_of(user_input)
+            if fallback_title:
+                meta.title = fallback_title
+        meta.preset = preset.name
+        meta.agent = agent_name
+        await save_meta(meta)
+    # A first title from the model is nicer, but it must not delay the answer
+    # or replace what a stopped turn already recorded.
+    if (
+        fallback_title is not None
+        and not draft.stopped
+        and draft.error is None
+        and channel is not None
+    ):
+        spawn_title_refresh(
+            session_id=session_id,
+            fallback=fallback_title,
+            preset=preset,
+        )
     yield {
         "type": "turn_end",
         "usage": usage.to_public(),

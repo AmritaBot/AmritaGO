@@ -115,6 +115,8 @@ class FoldOutcome:
     summary_chars: int
     messages: int
     detail: str
+    # The full summary text, so the transcript can show what was folded.
+    summary: str = ""
 
 
 async def fold_session(
@@ -146,6 +148,7 @@ async def fold_session(
             summary_chars=len(memory.abstract or ""),
             messages=len(memory.messages),
             detail="没有可折叠的历史：至少需要一条更早的消息",
+            summary=memory.abstract or "",
         )
 
     preset = await resolve_preset(settings.active_model)
@@ -170,6 +173,7 @@ async def fold_session(
             summary_chars=len(summary),
             messages=len(memory.messages),
             detail="模型没有产出摘要，历史保持原样",
+            summary=summary,
         )
 
     await save_context(session_id, memory)
@@ -180,6 +184,7 @@ async def fold_session(
         summary_chars=len(summary),
         messages=len(memory.messages),
         detail="",
+        summary=summary,
     )
 
 
@@ -225,9 +230,43 @@ async def _compact(ctx: CommandContext) -> str | None:
             "folded": outcome.folded,
             "kept": outcome.kept,
             "summary_chars": outcome.summary_chars,
+            "summary": outcome.summary,
         },
     )
     return None
+
+
+async def _retitle(ctx: CommandContext) -> str | None:
+    """`/re-title`: ask the model for a fresh title from the transcript."""
+    from amrita_core.usage import SessionUsageProxy
+
+    from app.core.providers import resolve_preset
+    from app.runtime.session_title import apply_title, generate_title
+    from app.runtime.sessions import load_context, record_turn_usage
+
+    async def announce(text: str, extra: str) -> None:
+        await ctx.emit(text, {"type": "system", "extra_type": extra})
+
+    memory = await load_context(ctx.session_id)
+    if not memory.messages:
+        await announce("会话里还没有对话，没有内容可以用来起名。", "retitle_skipped")
+        return None
+    preset = await resolve_preset(ctx.settings.active_model)
+    if preset is None:
+        await announce("还没有可用的模型，先在设置里选一个", "retitle_skipped")
+        return None
+
+    ledger = SessionUsageProxy(session_id=ctx.session_id, stream_id=f"title:{ctx.session_id}")
+    title, usage = await generate_title(memory.messages, preset=preset, ledger=ledger)
+    if title is None:
+        if usage is not None:
+            await record_turn_usage(ctx.session_id, usage)
+        await announce("标题生成失败：模型没有返回可用的一行。", "retitle_skipped")
+        return None
+    await apply_title(ctx.session_id, title, usage=usage)
+    text = f"已重命名为「{title}」"
+    await ctx.say(text)
+    return text
 
 
 async def _help(ctx: CommandContext) -> str | None:
@@ -246,6 +285,13 @@ BUILTIN_COMMANDS: dict[str, CommandSpec] = {
         description="把较早的消息折叠成摘要，腾出上下文空间（需要模型）。",
         handler=_compact,
         usage="/compact",
+    ),
+    "re-title": CommandSpec(
+        name="re-title",
+        title="重新命名",
+        description="根据对话内容重新生成会话标题（需要模型）。",
+        handler=_retitle,
+        usage="/re-title",
     ),
     "help": CommandSpec(
         name="help",

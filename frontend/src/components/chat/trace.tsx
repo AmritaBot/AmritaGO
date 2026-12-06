@@ -506,14 +506,14 @@ function NoticePill({
           : kind === "system" && extra === "retry"
             ? "重试"
             : extra === "tool_cancelled"
-            ? "取消"
-            : extra === "tool_timeout"
-              ? "超时"
-              : kind === "system"
-                ? "系统"
-                : kind && kind.startsWith("step")
-                  ? `步骤 ${String(metadata.extra_type ?? "")}`
-                  : "事件";
+              ? "取消"
+              : extra === "tool_timeout"
+                ? "超时"
+                : kind === "system"
+                  ? "系统"
+                  : kind && kind.startsWith("step")
+                    ? `步骤 ${String(metadata.extra_type ?? "")}`
+                    : "事件";
   return (
     <div className="flex items-start gap-2 text-xs text-muted-foreground">
       <InfoIcon className="mt-0.5 size-3.5 shrink-0" />
@@ -543,32 +543,86 @@ function CompactionNotice({
   const extra = String(metadata.extra_type ?? "");
   const done = extra === "compaction_finished";
   const skipped = extra === "compaction_skipped";
+  // The summary text travels with the finished event so an older fold stays readable.
+  const summary =
+    typeof metadata.summary === "string" ? metadata.summary : null;
+  const [open, setOpen] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const expandable = done && summary !== null && summary.trim().length > 0;
+  const copy = async () => {
+    if (summary === null || !(await copyText(summary))) {
+      toast.error("复制失败，请手动选中后复制");
+      return;
+    }
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1500);
+  };
   return (
-    <div className="flex items-start gap-2 text-xs text-muted-foreground">
-      {done ? (
-        <CheckIcon className="mt-0.5 size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
-      ) : skipped ? (
-        <InfoIcon className="mt-0.5 size-3.5 shrink-0" />
-      ) : (
-        <Loader2Icon className="mt-0.5 size-3.5 animate-spin" />
-      )}
-      <span className="shrink-0 font-medium text-foreground">
+    <div className="min-w-0 text-xs text-muted-foreground">
+      <div className="flex items-start gap-2">
         {done ? (
-          <>
-            <span className="text-muted-foreground line-through decoration-muted-foreground/40">
-              Compacting Conversations
-            </span>{" "}
-            <span aria-hidden>→</span> Compacted Conversations
-          </>
+          <CheckIcon className="mt-0.5 size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
         ) : skipped ? (
-          "Compacting Conversations"
+          <InfoIcon className="mt-0.5 size-3.5 shrink-0" />
         ) : (
-          "Compacting Conversations…"
+          <Loader2Icon className="mt-0.5 size-3.5 animate-spin" />
         )}
-      </span>
-      <span className="min-w-0 flex-1 truncate" title={content}>
-        {content}
-      </span>
+        <span className="shrink-0 font-medium text-foreground">
+          {done ? (
+            <>
+              <span className="text-muted-foreground line-through decoration-muted-foreground/40">
+                Compacting Conversations
+              </span>{" "}
+              <span aria-hidden>→</span> Compacted Conversations
+            </>
+          ) : skipped ? (
+            "Compacting Conversations"
+          ) : (
+            "Compacting Conversations…"
+          )}
+        </span>
+        {expandable ? (
+          <button
+            type="button"
+            onClick={() => setOpen((prev) => !prev)}
+            aria-expanded={open}
+            title="查看这次压缩写了什么摘要"
+            className="flex min-w-0 flex-1 items-center gap-1 rounded-sm text-left transition-colors hover:text-foreground"
+          >
+            <span className="min-w-0 flex-1 truncate">{content}</span>
+            <ChevronDownIcon
+              className={cn(
+                "size-3 shrink-0 transition-transform",
+                open && "rotate-180",
+              )}
+            />
+          </button>
+        ) : (
+          <span className="min-w-0 flex-1 truncate" title={content}>
+            {content}
+          </span>
+        )}
+      </div>
+      {open && summary !== null && (
+        <div className="mt-1 ml-1.5 flex flex-col gap-0.5 rounded-md border border-border bg-muted/30 px-2 py-1.5">
+          <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
+            <span>摘要</span>
+            <span>{summary.length} 字</span>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="ml-auto h-6 gap-1 px-1.5 text-[11px]"
+              onClick={copy}
+            >
+              <CopyIcon className="size-3" />
+              {copied ? "已复制" : "复制"}
+            </Button>
+          </div>
+          <pre className="max-h-72 overflow-auto rounded bg-background/70 px-2 py-1 font-mono text-[11px] leading-5 break-all whitespace-pre-wrap text-foreground">
+            {summary}
+          </pre>
+        </div>
+      )}
     </div>
   );
 }
@@ -612,6 +666,29 @@ export type ProcessItem =
   | { kind: "text"; key: string; text: string; live: boolean }
   | { kind: "step"; key: string; item: Exclude<Item, { kind: "text" }> };
 
+type Run =
+  | {
+      kind: "steps";
+      key: string;
+      items: Extract<ProcessItem, { kind: "step" }>[];
+    }
+  | (Extract<ProcessItem, { kind: "text" }> & { kind: "text" });
+
+/** Group consecutive steps into one block; each text item is its own run. */
+export function splitRuns(process: ProcessItem[]): Run[] {
+  const runs: Run[] = [];
+  for (const entry of process) {
+    if (entry.kind === "text") {
+      runs.push({ ...entry });
+      continue;
+    }
+    const last = runs.at(-1);
+    if (last?.kind === "steps") last.items.push(entry);
+    else runs.push({ kind: "steps", key: `s-${entry.key}`, items: [entry] });
+  }
+  return runs;
+}
+
 /**
  * Split a turn into what happened while it ran and the answer it ended with.
  *
@@ -635,7 +712,13 @@ export function splitProcess(
   items.forEach((item, index) => {
     if (item.kind === "text") {
       if (index > lastStep) answer = item.text;
-      else process.push({ kind: "text", key: item.key, text: item.text, live: false });
+      else
+        process.push({
+          kind: "text",
+          key: item.key,
+          text: item.text,
+          live: false,
+        });
       return;
     }
     process.push({ kind: "step", key: item.key, item });
@@ -708,9 +791,7 @@ export function Trace({
           key={item.key}
           call={item.call}
           running={live}
-          onCancel={
-            live && onCancelTool ? () => onCancelTool(live) : undefined
-          }
+          onCancel={live && onCancelTool ? () => onCancelTool(live) : undefined}
         />
       );
     }
@@ -735,60 +816,69 @@ export function Trace({
   // Open while the turn runs so the user can watch; folded once it is history.
   const [open, setOpen] = useState<boolean | null>(null);
   const expanded = open ?? streaming;
-  const hasProcess = process.length > 0;
+
+  // Narration between steps is content the user reads, so it stays at full
+  // contrast outside the grey block; only the steps themselves fold away.
+  const runs = splitRuns(process);
+
+  const block = (run: Extract<Run, { kind: "steps" }>) => (
+    <div
+      key={run.key}
+      className="mb-2 overflow-hidden rounded-lg border border-border/70 bg-muted/20"
+    >
+      <button
+        type="button"
+        onClick={() => setOpen((prev) => !(prev ?? streaming))}
+        aria-expanded={expanded}
+        className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-left text-[11px] text-muted-foreground transition-colors hover:bg-muted/40"
+      >
+        <ChevronDownIcon
+          className={cn(
+            "size-3 shrink-0 transition-transform",
+            expanded && "rotate-180",
+          )}
+        />
+        {streaming ? (
+          <Loader2Icon className="size-3 shrink-0 animate-spin" />
+        ) : failed ? (
+          <CircleAlertIcon className="size-3 shrink-0 text-destructive" />
+        ) : (
+          <CheckIcon className="size-3 shrink-0 text-emerald-600 dark:text-emerald-400" />
+        )}
+        <span className="font-medium text-foreground">
+          {streaming ? "执行中" : failed ? "执行中断" : "执行过程"}
+        </span>
+        <span>· {run.items.length} 步</span>
+        {tools > 0 && <span>· {tools} 个工具</span>}
+        {notes > 0 && <span>· {notes} 段说明</span>}
+        {duration && <span>· 思考 {duration}</span>}
+      </button>
+      {expanded && (
+        <div className="flex flex-col gap-1 border-t border-border/60 py-1.5 pl-2.5 pr-2">
+          {run.items.map((entry) =>
+            renderStep(
+              entry.item,
+              items.findIndex((item) => item.key === entry.key),
+            ),
+          )}
+        </div>
+      )}
+    </div>
+  );
 
   return (
     <>
-      {hasProcess && (
-        <div className="mb-2 overflow-hidden rounded-lg border border-border/70 bg-muted/20">
-          <button
-            type="button"
-            onClick={() => setOpen((prev) => !(prev ?? streaming))}
-            aria-expanded={expanded}
-            className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-left text-[11px] text-muted-foreground transition-colors hover:bg-muted/40"
-          >
-            <ChevronDownIcon
-              className={cn(
-                "size-3 shrink-0 transition-transform",
-                expanded && "rotate-180",
-              )}
-            />
-            {streaming ? (
-              <Loader2Icon className="size-3 shrink-0 animate-spin" />
-            ) : failed ? (
-              <CircleAlertIcon className="size-3 shrink-0 text-destructive" />
-            ) : (
-              <CheckIcon className="size-3 shrink-0 text-emerald-600 dark:text-emerald-400" />
-            )}
-            <span className="font-medium text-foreground">
-              {streaming ? "执行中" : failed ? "执行中断" : "执行过程"}
-            </span>
-            <span>· {process.length - notes} 步</span>
-            {tools > 0 && <span>· {tools} 个工具</span>}
-            {notes > 0 && <span>· {notes} 段说明</span>}
-            {duration && <span>· 思考 {duration}</span>}
-          </button>
-          {expanded && (
-            <div className="flex flex-col gap-1 border-t border-border/60 py-1.5 pl-2.5 pr-2">
-              {process.map((entry) => {
-                if (entry.kind === "text") {
-                  return (
-                    <Markdown
-                      key={entry.key}
-                      content={entry.text}
-                      streaming={entry.live}
-                      className="text-[0.85rem] leading-6 text-muted-foreground"
-                    />
-                  );
-                }
-                return renderStep(
-                  entry.item,
-                  items.findIndex((item) => item.key === entry.key),
-                );
-              })}
-            </div>
-          )}
-        </div>
+      {runs.map((run) =>
+        run.kind === "steps" ? (
+          block(run)
+        ) : (
+          <Markdown
+            key={run.key}
+            content={run.text}
+            streaming={run.live}
+            className="mb-2 text-[0.95rem] leading-7 text-foreground"
+          />
+        ),
       )}
       {answer !== null && answer.trim() ? (
         <Markdown content={answer} streaming={streaming} />

@@ -107,7 +107,7 @@ from app.runtime.sessions import (
     save_meta,
     set_session_config,
 )
-from app.runtime.stream_hub import HUB, StreamChannel
+from app.runtime.stream_hub import HUB, NOTIFY, StreamChannel
 from app.runtime.tool_gate import TOOLS
 from app.runtime.workflows import WORKFLOWS
 from app.tools.shell import SHELLS, available_shells
@@ -1581,6 +1581,20 @@ async def chat_socket(websocket: WebSocket) -> None:
     """
     await websocket.accept()
 
+    # Frames outside a run (a late title) go to whoever is viewing the session.
+    bound: str | None = None
+    bound_lock = asyncio.Lock()
+
+    async def bind_session(session_id: str) -> None:
+        nonlocal bound
+        async with bound_lock:
+            if bound == session_id:
+                return
+            if bound is not None:
+                NOTIFY.unbind(bound, websocket.send_text)
+            NOTIFY.bind(session_id, websocket.send_text)
+            bound = session_id
+
     forward_tasks: set[asyncio.Task[None]] = set()
     # Run stops and offers in the background so suspend waits do not block pings.
     bg_tasks: set[asyncio.Task[None]] = set()
@@ -1602,6 +1616,7 @@ async def chat_socket(websocket: WebSocket) -> None:
     # Replay an unfinished run on connect; a finished one is already in history.
     session_id = websocket.query_params.get("session_id")
     if session_id:
+        await bind_session(session_id)
         latest = HUB.latest(session_id)
         if latest is not None and not latest.finished:
             spawn_forward(latest)
@@ -1626,6 +1641,7 @@ async def chat_socket(websocket: WebSocket) -> None:
                     _frame({"type": "error", "message": "session_id is required"})
                 )
                 continue
+            await bind_session(target_session)
 
             if kind == "resume":
                 stream_id = payload.get("stream_id")
@@ -1898,6 +1914,8 @@ async def chat_socket(websocket: WebSocket) -> None:
     except WebSocketDisconnect:
         return
     finally:
+        if bound is not None:
+            NOTIFY.unbind(bound, websocket.send_text)
         for task in list(forward_tasks):
             task.cancel()
         forward_tasks.clear()
