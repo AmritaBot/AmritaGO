@@ -13,6 +13,7 @@ import { SessionSidebar } from "@/components/chat/session-sidebar";
 import { SettingsDialog } from "@/components/chat/settings-dialog";
 import type { SettingsTab } from "@/components/chat/settings-dialog";
 import { Button } from "@/components/ui/button";
+import { GithubIcon } from "@/components/ui/github-icon";
 import { PromptDialog } from "@/components/ui/prompt-dialog";
 import { useTheme } from "@/hooks/use-theme";
 import type { ChatMessage } from "@/hooks/use-chat-socket";
@@ -342,7 +343,7 @@ export default function App() {
 
   /** Open the header title for editing; Enter/blur saves, Esc discards. */
   const beginRename = () => {
-    if (!active) return;
+    if (!active || active.archived) return;
     renameCancelled.current = false;
     setTitleDraft(active.title);
     setRenaming(true);
@@ -416,6 +417,7 @@ export default function App() {
       null,
     [sessions, archived, activeId],
   );
+  const activeArchived = active?.archived === true;
 
   return (
     <div className="flex h-full overflow-hidden bg-background">
@@ -492,15 +494,20 @@ export default function App() {
               <button
                 type="button"
                 onClick={beginRename}
-                disabled={!active}
-                title={active ? "重命名会话" : undefined}
+                disabled={!active || activeArchived}
+                title={active && !activeArchived ? "重命名会话" : undefined}
                 className="group/title flex max-w-full items-center gap-1.5 text-left disabled:cursor-default"
               >
                 <h1 className="truncate text-sm font-medium max-sm:text-base">
                   {active?.title ?? "AmritaGO"}
                 </h1>
-                {active && (
+                {active && !activeArchived && (
                   <PencilIcon className="size-3 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover/title:opacity-100" />
+                )}
+                {activeArchived && (
+                  <span className="shrink-0 rounded-md border border-border px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                    只读
+                  </span>
                 )}
               </button>
             )}
@@ -513,6 +520,22 @@ export default function App() {
               </p>
             )}
           </div>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="max-sm:size-10"
+            asChild
+          >
+            <a
+              href="https://github.com/AmritaBot/AmritaGO"
+              target="_blank"
+              rel="noreferrer"
+              aria-label="GitHub 仓库"
+              title="GitHub"
+            >
+              <GithubIcon />
+            </a>
+          </Button>
           <Button
             variant="ghost"
             size="icon-sm"
@@ -533,6 +556,7 @@ export default function App() {
           <ChatView
             key={activeId}
             sessionId={activeId}
+            readOnly={activeArchived}
             onTitleHint={(title) =>
               setSessions((prev) =>
                 prev.map((session) =>

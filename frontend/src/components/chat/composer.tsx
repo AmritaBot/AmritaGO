@@ -177,8 +177,11 @@ export function Composer({
   onConfigureModel,
   onCommand,
   commands: serverCommands,
+  readOnly = false,
 }: {
   busy: boolean;
+  /** Archived session: the whole box is view-only and nothing can be sent. */
+  readOnly?: boolean;
   /** A stop was requested and the turn has not ended yet. */
   stopping?: boolean;
   /** The message waiting to become the next turn. */
@@ -308,6 +311,7 @@ export function Composer({
       : "未选择模型";
 
   const canSend =
+    !readOnly &&
     !busy &&
     (filteredCommands.length > 0 ||
       (!guard.blocked && (draft.trim().length > 0 || attachments.length > 0)));
@@ -321,6 +325,7 @@ export function Composer({
 
   /** Queue the draft for the next turn, ending this one in *mode*. */
   const offer = (mode: StopMode) => {
+    if (readOnly) return;
     if (slashQuery !== null && filteredCommands.length > 0) {
       runCommand(filteredCommands[commandIndex]);
       return;
@@ -331,6 +336,7 @@ export function Composer({
   };
 
   const submit = () => {
+    if (readOnly) return;
     if (busy) {
       // The parent routes this to the queue; it knows the workflow capability.
       offer(graceful ? "graceful" : "immediate");
@@ -352,6 +358,7 @@ export function Composer({
 
   const runCommand = (command: CommandOption) => {
     setDraft("");
+    if (readOnly) return;
     if (command.name === "permission") setOpen("permission");
     else if (command.name === "model") setOpen("model");
     else if (command.name === "agent") setOpen("agent");
@@ -406,12 +413,19 @@ export function Composer({
   const permissionLocked = choiceModes.length === 1;
 
   return (
-    <div ref={rootRef} className="relative mx-auto w-full max-w-3xl px-4 pb-4">
+    <div
+      ref={rootRef}
+      className={cn(
+        "relative mx-auto w-full max-w-3xl px-4 pb-4",
+        readOnly && "opacity-60",
+      )}
+    >
       {/* row 1 — workspace + agent */}
       <div className="mb-2 flex items-center gap-1">
         <Popover
           open={open === "workspace"}
           onOpenChange={(value) => setOpen(value ? "workspace" : null)}
+          disabled={readOnly}
           trigger={
             <>
               <FolderIcon className="size-4" />
@@ -446,6 +460,7 @@ export function Composer({
         <Popover
           open={open === "agent"}
           onOpenChange={(value) => setOpen(value ? "agent" : null)}
+          disabled={readOnly}
           trigger={
             <>
               <TerminalIcon className="size-4" />
@@ -476,10 +491,25 @@ export function Composer({
             />
           ))}
         </Popover>
+
+        {readOnly && (
+          <span
+            className="ml-auto inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-muted-foreground"
+            title="会话已归档，取消归档后才能继续对话"
+          >
+            <ArchiveIcon className="size-3.5" />
+            只读
+          </span>
+        )}
       </div>
 
       {/* row 2 — input box */}
-      <div className="relative rounded-2xl border border-border bg-card shadow-sm focus-within:border-ring/60">
+      <div
+        className={cn(
+          "relative rounded-2xl border border-border bg-card shadow-sm",
+          !readOnly && "focus-within:border-ring/60",
+        )}
+      >
         {slashQuery !== null && filteredCommands.length > 0 && (
           <div className="absolute bottom-full left-0 z-30 mb-2 w-full overflow-hidden rounded-xl border border-border bg-popover shadow-lg">
             <div className="px-3 py-1.5 text-[11px] text-muted-foreground">
@@ -577,6 +607,7 @@ export function Composer({
         <textarea
           ref={textareaRef}
           value={draft}
+          disabled={readOnly}
           onChange={(event) => setDraft(event.target.value)}
           onPaste={onPaste}
           onKeyDown={(event) => {
@@ -602,8 +633,12 @@ export function Composer({
             }
           }}
           rows={1}
-          placeholder="描述你想要构建的内容，/ 调用指令，@ 文件或对话；可直接粘贴图片"
-          className="max-h-56 min-h-[76px] w-full resize-none bg-transparent px-4 pt-3 pb-2 text-sm leading-6 outline-none placeholder:text-muted-foreground max-sm:min-h-[96px] max-sm:text-base max-sm:leading-7"
+          placeholder={
+            readOnly
+              ? "会话已归档，取消归档后才能继续对话"
+              : "描述你想要构建的内容，/ 调用指令，@ 文件或对话；可直接粘贴图片"
+          }
+          className="max-h-56 min-h-[76px] w-full resize-none bg-transparent px-4 pt-3 pb-2 text-sm leading-6 outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed max-sm:min-h-[96px] max-sm:text-base max-sm:leading-7"
         />
 
         <div className="flex items-center gap-1 px-2 pt-1 pb-2 max-sm:gap-1.5 max-sm:px-1.5 max-sm:pt-1.5 max-sm:pb-2.5">
@@ -624,6 +659,7 @@ export function Composer({
             size="icon-sm"
             className="rounded-full max-sm:size-10"
             aria-label="添加附件"
+            disabled={readOnly}
             onClick={() => fileRef.current?.click()}
           >
             <PlusIcon />
@@ -642,6 +678,7 @@ export function Composer({
             <Popover
               open={open === "permission"}
               onOpenChange={(value) => setOpen(value ? "permission" : null)}
+              disabled={readOnly}
               trigger={
                 <>
                   <PermissionIcon className="size-4" />
@@ -675,6 +712,7 @@ export function Composer({
             <Popover
               open={open === "model"}
               onOpenChange={(value) => setOpen(value ? "model" : null)}
+              disabled={readOnly}
               trigger={
                 <>
                   <span
@@ -743,7 +781,7 @@ export function Composer({
               className="size-8 rounded-full max-sm:size-10"
               onClick={busy && !hasInput ? () => onStop(offerMode) : submit}
               // While stopping, the force button below is the escape hatch.
-              disabled={(!busy && !canSend) || Boolean(stopping)}
+              disabled={readOnly || (!busy && !canSend) || Boolean(stopping)}
               aria-label={
                 busy
                   ? hasInput
@@ -833,6 +871,7 @@ function Popover({
   align = "start",
   wide = false,
   triggerClassName,
+  disabled = false,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -841,17 +880,20 @@ function Popover({
   align?: "start" | "end";
   wide?: boolean;
   triggerClassName?: string;
+  disabled?: boolean;
 }) {
   return (
     <div className="relative">
       <button
         type="button"
+        disabled={disabled}
         onClick={() => onOpenChange(!open)}
         className={cn(
           "inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-sm transition-colors hover:bg-accent",
           // Touch targets: 28px is fine with a mouse, not with a thumb.
           "max-sm:px-2.5 max-sm:py-2 max-sm:text-[15px]",
           open && "bg-accent",
+          disabled && "cursor-not-allowed opacity-50 hover:bg-transparent",
           triggerClassName,
         )}
       >

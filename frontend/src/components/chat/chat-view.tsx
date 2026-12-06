@@ -96,7 +96,7 @@ function EmptyState({
   onPick,
   disabled,
 }: {
-  onPick: (text: string) => void;
+  onPick?: (text: string) => void;
   disabled?: boolean;
 }) {
   return (
@@ -125,7 +125,7 @@ function EmptyState({
             key={item.title}
             type="button"
             disabled={disabled}
-            onClick={() => onPick(item.prompt)}
+            onClick={() => onPick?.(item.prompt)}
             className="group flex flex-col gap-1 rounded-xl border border-border bg-card px-3.5 py-3 text-left transition-colors hover:border-primary/40 hover:bg-muted/40 disabled:pointer-events-none disabled:opacity-50"
           >
             <span className="flex items-center gap-1.5 text-sm font-medium">
@@ -729,9 +729,12 @@ export function ChatView({
   onOpenSettings,
   onBranch,
   onRunningChange,
+  readOnly = false,
 }: {
   sessionId: string;
   onTitleHint: (title: string) => void;
+  /** Archived session: view only, no sending, editing, forking or retries. */
+  readOnly?: boolean;
   workspaces: WorkspaceOption[];
   activeWorkspace: string | null;
   agents: AgentOption[];
@@ -1048,7 +1051,10 @@ export function ChatView({
       <div ref={scroller} className="relative min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 py-6">
           {messages.length === 0 && (
-            <EmptyState onPick={pickStarter} disabled={busy || uploading > 0} />
+            <EmptyState
+              onPick={readOnly ? undefined : pickStarter}
+              disabled={readOnly || busy || uploading > 0}
+            />
           )}
           {messages.map((message) => (
             <div key={message.id} className="flex flex-col gap-2">
@@ -1056,13 +1062,13 @@ export function ChatView({
                 message={message}
                 models={models}
                 defaultModel={activeModel}
-                onBranch={onBranch}
+                onBranch={readOnly ? undefined : onBranch}
                 runningTools={runningTools}
-                onCancelTool={setCancelTarget}
+                onCancelTool={readOnly ? undefined : setCancelTarget}
                 // Allow retry only after a failed turn has finished.
-                onRetry={message.error && !busy ? retry : undefined}
+                onRetry={readOnly || !message.error || busy ? undefined : retry}
                 onEdit={
-                  message.id === editableId
+                  !readOnly && message.id === editableId
                     ? (text, attachments, model) => {
                         void editPrompt(message.id, text, attachments, model);
                       }
@@ -1102,6 +1108,7 @@ export function ChatView({
         <TodoPanel todos={todos} onClear={clearTodos} />
         <Composer
           busy={busy}
+          readOnly={readOnly}
           stopping={stopping}
           pendingPrompt={queuedPrompt}
           inject={injectCapability}

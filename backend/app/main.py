@@ -674,7 +674,11 @@ async def post_workspace(payload: WorkspacePayload) -> dict[str, Any]:
 async def remove_workspace(path: str) -> dict[str, Any]:
     from app.core.workspaces import remove_workspace as drop
 
-    if not await drop(path):
+    try:
+        removed = await drop(path)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    if not removed:
         raise HTTPException(status_code=404, detail="workspace not found")
     return {"ok": True}
 
@@ -1721,6 +1725,11 @@ async def chat_socket(websocket: WebSocket) -> None:
             meta = await get_meta(target_session)
             if meta is None:
                 await websocket.send_text(_frame({"type": "error", "message": "session not found"}))
+                continue
+            if meta.archived:
+                await websocket.send_text(
+                    _frame({"type": "error", "message": "会话已归档，请先取消归档"})
+                )
                 continue
 
             existing = HUB.latest(target_session)

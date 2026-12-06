@@ -88,17 +88,23 @@ function SessionRow({
 
   return (
     <div
-      role="button"
+      role={onToggle ? "checkbox" : "button"}
       tabIndex={0}
-      onClick={onSelect}
+      aria-checked={onToggle ? selected : undefined}
+      onClick={onToggle ?? onSelect}
       onKeyDown={(event) => {
-        if (event.key === "Enter") onSelect();
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          (onToggle ?? onSelect)();
+        }
       }}
       className={cn(
         "group relative flex cursor-pointer items-center gap-2 rounded-md px-2 py-2 text-sm transition-colors",
-        active
-          ? "bg-sidebar-accent text-sidebar-accent-foreground"
-          : "hover:bg-sidebar-accent/60",
+        onToggle
+          ? cn(selected && "bg-sidebar-accent/80")
+          : active
+            ? "bg-sidebar-accent text-sidebar-accent-foreground"
+            : "hover:bg-sidebar-accent/60",
         archived && "opacity-80",
       )}
     >
@@ -663,22 +669,24 @@ export function SessionSidebar({
         </button>
         {showArchive && (
           <div className="mt-1 flex flex-col gap-2">
-            {archivedGroups.map((group) => (
-              <section key={`archived-${group.path || "__default"}`}>
-                {group.sessions.length > 0 && (
-                  <>
-                    <div className="flex items-center gap-1.5 px-2 py-1 text-[12px] font-medium tracking-wide text-muted-foreground">
+            {archivedGroups
+              .filter((group) => group.sessions.length > 0)
+              .map((group) => {
+                const key = `archived:${group.path}`;
+                const isOpen = !collapsed.includes(key);
+                const state = groupState(group.sessions, selectedArchived);
+                return (
+                  <section key={key}>
+                    <div
+                      className={cn(
+                        "group/head flex items-center gap-1 rounded-md px-2 py-1.5",
+                        "hover:bg-sidebar-accent/50",
+                      )}
+                    >
                       {selecting && (
                         <Checkbox
-                          checked={
-                            groupState(group.sessions, selectedArchived) ===
-                            true
-                          }
-                          indeterminate={
-                            groupState(group.sessions, selectedArchived) ===
-                            "some"
-                          }
-                          onClick={(event) => event.stopPropagation()}
+                          checked={state === true}
+                          indeterminate={state === "some"}
                           onCheckedChange={() =>
                             toggleWholeGroup(group.sessions, "archived")
                           }
@@ -686,40 +694,58 @@ export function SessionSidebar({
                           className="size-3.5"
                         />
                       )}
-                      <FolderIcon className="size-3.5 shrink-0" />
-                      <span className="truncate">{group.name}</span>
-                      <span className="shrink-0 font-mono text-[10px]">
-                        {group.sessions.length}
-                      </span>
-                    </div>
-                    <ul className="mt-0.5 flex flex-col gap-0.5">
-                      {group.sessions.map((session) => (
-                        <li key={session.id}>
-                          <SessionRow
-                            session={session}
-                            active={session.id === activeId}
-                            archived
-                            running={runningIds.includes(session.id)}
-                            onSelect={() => onSelect(session.id)}
-                            onRename={(title) => onRename(session.id, title)}
-                            // Restore immediately because it simply undoes archiving.
-                            onArchive={() => onArchive(session.id, false)}
-                            onDelete={() => askSingle(session, "delete")}
-                            onBranch={() => onBranch(session)}
-                            selected={selectedArchived.includes(session.id)}
-                            onToggle={
-                              selecting
-                                ? () => toggle(session.id, "archived")
-                                : undefined
-                            }
+                      <button
+                        type="button"
+                        onClick={() => toggleGroup(key)}
+                        className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                        title={group.path || group.name}
+                      >
+                        {!selecting && (
+                          <ChevronDownIcon
+                            className={cn(
+                              "size-3 shrink-0 text-muted-foreground transition-transform",
+                              !isOpen && "-rotate-90",
+                            )}
                           />
-                        </li>
-                      ))}
-                    </ul>
-                  </>
-                )}
-              </section>
-            ))}
+                        )}
+                        <FolderIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                        <span className="truncate text-[12px] font-medium tracking-wide text-muted-foreground">
+                          {group.name}
+                        </span>
+                        <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
+                          {group.sessions.length}
+                        </span>
+                      </button>
+                    </div>
+                    {isOpen && (
+                      <ul className="mt-0.5 flex flex-col gap-0.5">
+                        {group.sessions.map((session) => (
+                          <li key={session.id}>
+                            <SessionRow
+                              session={session}
+                              active={session.id === activeId}
+                              archived
+                              running={runningIds.includes(session.id)}
+                              onSelect={() => onSelect(session.id)}
+                              onRename={(title) => onRename(session.id, title)}
+                              // Restore immediately because it simply undoes archiving.
+                              onArchive={() => onArchive(session.id, false)}
+                              onDelete={() => askSingle(session, "delete")}
+                              onBranch={() => onBranch(session)}
+                              selected={selectedArchived.includes(session.id)}
+                              onToggle={
+                                selecting
+                                  ? () => toggle(session.id, "archived")
+                                  : undefined
+                              }
+                            />
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </section>
+                );
+              })}
             {archived.length === 0 && (
               <p className="px-2 py-1 text-xs text-muted-foreground">
                 归档为空

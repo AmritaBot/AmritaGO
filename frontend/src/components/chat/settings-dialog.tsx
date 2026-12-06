@@ -15,6 +15,7 @@ import { CoreConfigEditor } from "@/components/chat/core-config-editor";
 import { PluginPanel } from "@/components/chat/plugin-panel";
 import { ProviderPanel } from "@/components/chat/provider-panel";
 import { ToolPool } from "@/components/chat/tool-pool";
+import { WorkspacePanel } from "@/components/chat/workspace-panel";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -38,12 +39,14 @@ import {
   type Skill,
   type ToolCatalogEntry,
   type WorkflowSpec,
+  type Workspace,
 } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
 export type SettingsTab =
   | "providers"
   | "agents"
+  | "workspaces"
   | "behaviour"
   | "tools"
   | "core"
@@ -185,6 +188,8 @@ export function SettingsDialog({
   const [servers, setServers] = useState<MCPServer[]>([]);
   const [agents, setAgents] = useState<AgentPreset[]>([]);
   const [workflows, setWorkflows] = useState<WorkflowSpec[]>([]);
+  const [workspaceList, setWorkspaceList] = useState<Workspace[]>([]);
+  const [activeWorkspace, setActiveWorkspace] = useState<string | null>(null);
   const [toolCatalog, setToolCatalog] = useState<ToolCatalogEntry[]>([]);
   const [mcpSources, setMcpSources] = useState<MCPSource[]>([]);
   const [loading, setLoading] = useState(false);
@@ -198,13 +203,14 @@ export function SettingsDialog({
   const reload = useCallback(async () => {
     setLoading(true);
     try {
-      const [loadedSettings, providerList, skillList, mcpList, agentList] =
+      const [loadedSettings, providerList, skillList, mcpList, agentList, wsList] =
         await Promise.all([
           api.getSettings(),
           api.listProviders(),
           api.listSkills(),
           api.listMcp(),
           api.listAgents(),
+          api.listWorkspaces(),
         ]);
       setSettings(loadedSettings);
       setProviders(providerList.providers);
@@ -215,6 +221,8 @@ export function SettingsDialog({
       setSkills(skillList.skills);
       setSkillDirs(skillList.directories);
       setServers(mcpList.servers);
+      setWorkspaceList(wsList.workspaces);
+      setActiveWorkspace(wsList.active);
       // Add the built-in fallback only when the agent list omits it.
       setAgents(
         agentList.agents.some((agent) => agent.name === agentList.builtin.name)
@@ -335,6 +343,7 @@ export function SettingsDialog({
             >
               <TabsTrigger value="providers">模型</TabsTrigger>
               <TabsTrigger value="agents">Agent</TabsTrigger>
+              <TabsTrigger value="workspaces">工作区</TabsTrigger>
               <TabsTrigger value="behaviour">行为</TabsTrigger>
               <TabsTrigger value="tools">工具</TabsTrigger>
               <TabsTrigger value="core">核心配置</TabsTrigger>
@@ -364,6 +373,16 @@ export function SettingsDialog({
                 workflows={workflows}
                 tools={toolCatalog}
                 mcp={mcpSources}
+                onChanged={() => {
+                  void reload();
+                }}
+              />
+            </TabsContent>
+
+            <TabsContent value="workspaces" className={PANEL_SCROLL}>
+              <WorkspacePanel
+                workspaces={workspaceList}
+                active={activeWorkspace}
                 onChanged={() => {
                   void reload();
                 }}
