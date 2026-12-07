@@ -9,7 +9,7 @@ repos:
   # Lint is scoped to the Python backend: the frontend is type-checked by tsc
   # and formatted by its own tooling, so ruff must not walk into it.
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.17.2
+    rev: v0.17.6
     hooks:
       - id: ruff-check
         args: [--fix, --exit-non-zero-on-fix]
