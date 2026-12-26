@@ -3,7 +3,7 @@
  *
  * A long task survives only if the plan is visible while it is being executed.
  * The agent writes the list with `todo_write` / `todo_update`; this shows it
- * above the composer so the user can see progress at a glance and notice when
+ * in the task inspector so the user can see progress at a glance and notice when
  * the plan and the answer have drifted apart.
  *
  * Collapsed state is sticky per browser: some people want the list always,
@@ -53,7 +53,7 @@ export function TodoPanel({
   const percent = Math.round((todos.done / todos.total) * 100);
 
   return (
-    <div className="mx-auto w-full max-w-3xl px-4">
+    <div className="w-full">
       <section
         aria-label="待办事项"
         className="mb-1 overflow-hidden rounded-lg border border-border/70 bg-card/80"
@@ -101,7 +101,7 @@ export function TodoPanel({
         </div>
 
         {!collapsed && (
-          <ol className="max-h-44 overflow-y-auto border-t border-border/60 px-3 py-1.5">
+          <ol className="border-t border-border/60 px-3 py-1.5">
             {todos.items.map((item) => (
               <li
                 key={item.id}

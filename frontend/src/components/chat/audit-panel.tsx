@@ -14,7 +14,7 @@
  *   result, which is what turns a rejection into a course correction instead of
  *   a retry loop.
  * - **Several can be parked at once.** Parallel tool calls each ask, so requests
- *   render as a list, one card per call, and each card answers only its own.
+ *   keep separate drafts but only one request is visible at a time.
  *
  * There is no countdown: approval has no deadline, so a prompt stays until it is
  * answered or the turn is stopped.
@@ -23,6 +23,8 @@
 import { useState } from "react";
 import {
   AlertTriangleIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
   CheckIcon,
   SquareTerminalIcon,
   XIcon,
@@ -46,30 +48,64 @@ export function AuditPanel({
     reason?: string,
   ) => void;
 }) {
-  if (requests.length === 0) return null;
+  const [selected, select] = useState<string | null>(null);
+  const index = Math.max(
+    0,
+    requests.findIndex((request) => request.request_id === selected),
+  );
+  const current = requests[index];
+  if (!current) return null;
   return (
-    <div className="mx-auto w-full max-w-3xl px-4 pb-1">
+    <div
+      className="mx-auto w-full max-w-3xl px-4 pb-1"
+      role="region"
+      aria-label="待审批的工具调用"
+    >
       <div className="rounded-xl border border-amber-500/40 bg-amber-500/5 shadow-sm">
         <div className="flex items-center gap-2 border-b border-amber-500/25 px-4 py-2">
           <AlertTriangleIcon className="size-4 shrink-0 text-amber-500" />
-          <span className="text-sm font-medium">
-            {requests.length > 1
-              ? `${requests.length} 个工具等待确认`
-              : "Agent 想执行命令"}
+          <span
+            className="min-w-0 flex-1 truncate text-sm font-medium"
+            role="status"
+            aria-atomic="true"
+          >
+            等待审批 · {current.title || "执行命令"}
+            <span className="sr-only">
+              第 {index + 1} 项，共 {requests.length} 项
+            </span>
           </span>
-          <span className="ml-auto text-[11px] text-muted-foreground">
-            {requests.length > 1
-              ? "逐个答复，全部答完这一轮才继续"
-              : "这一轮停在这里等你确认"}
-          </span>
+          {requests.length > 1 && (
+            <div className="flex shrink-0 items-center gap-1 text-xs tabular-nums">
+              <Button
+                size="sm"
+                variant="ghost"
+                aria-label="上一项审批"
+                disabled={index === 0}
+                onClick={() => select(requests[index - 1].request_id)}
+              >
+                <ChevronLeftIcon />
+              </Button>
+              {index + 1} / {requests.length}
+              <Button
+                size="sm"
+                variant="ghost"
+                aria-label="下一项审批"
+                disabled={index === requests.length - 1}
+                onClick={() => select(requests[index + 1].request_id)}
+              >
+                <ChevronRightIcon />
+              </Button>
+            </div>
+          )}
         </div>
-        <div className="flex max-h-[46vh] flex-col gap-3 overflow-y-auto p-3">
+        <div className="max-h-[38dvh] overflow-y-auto p-2">
           {requests.map((request) => (
-            <ConfirmCard
+            <div
               key={request.request_id}
-              request={request}
-              onSubmit={onSubmit}
-            />
+              hidden={request.request_id !== current.request_id}
+            >
+              <ConfirmCard request={request} onSubmit={onSubmit} />
+            </div>
           ))}
         </div>
       </div>
@@ -99,12 +135,12 @@ function ConfirmCard({
   const [command, setCommand] = useState(request.command);
   const [reason, setReason] = useState("");
 
-  const edited = command.trim() !== request.command.trim();
+  const edited = command !== request.command;
   const empty = command.trim().length === 0;
 
   const approve = () => {
     if (empty) return;
-    onSubmit(request.request_id, true, command, reason);
+    onSubmit(request.request_id, true, command);
   };
 
   return (
@@ -116,9 +152,13 @@ function ConfirmCard({
           {request.cwd}
         </span>
         {edited && (
-          <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-amber-600">
-            已修改
-          </span>
+          <button
+            type="button"
+            className="rounded bg-amber-500/15 px-1.5 py-0.5 text-amber-600"
+            onClick={() => setCommand(request.command)}
+          >
+            已修改 · 恢复原命令
+          </button>
         )}
         {request.hint && (
           <InfoHint label="这次确认的说明">{request.hint}</InfoHint>
@@ -146,7 +186,7 @@ function ConfirmCard({
       <textarea
         value={reason}
         onChange={(event) => setReason(event.target.value)}
-        rows={2}
+        rows={1}
         aria-label="拒绝理由"
         placeholder="拒绝理由（拒绝时填写）：例如不要动 node_modules，改成只清理 dist。"
         className="w-full resize-y rounded-md border border-border bg-background px-3 py-2 text-xs leading-relaxed outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40"
@@ -181,7 +221,7 @@ function ConfirmCard({
           aria-label="批准执行"
         >
           <CheckIcon />
-          批准执行
+          {edited ? "执行修改后的命令" : "批准执行"}
         </Button>
       </div>
     </section>

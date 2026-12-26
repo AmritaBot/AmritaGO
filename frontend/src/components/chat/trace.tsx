@@ -1,19 +1,5 @@
-/**
- * The assistant turn's execution block.
- *
- * A turn is not "some thinking, then some tools, then an answer": thinking,
- * narration and tool calls alternate as the model works, and their order is the
- * only thing that explains the result. Everything up to the last tool call is
- * rendered in arrival order inside one foldable block (open while the turn
- * runs, collapsed once it is history); only the text after the last step is the
- * answer, shown below the block at full weight.
- *
- * Pairing a call with its completion is done here rather than in the hook: the
- * start and finish events sit at different points in the timeline, and folding
- * them at render time keeps the earlier position (that is when the call began).
- */
-
-import { useState } from "react";
+/** Preserve narration and event order, folding only adjacent related steps. */
+import { useLayoutEffect, useRef, useState } from "react";
 import {
   BanIcon,
   BrainIcon,
@@ -36,23 +22,19 @@ import type { RunningTool } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/utils";
 
+import { useWorkbench } from "./workbench-context";
+import {
+  createToolFeed,
+  elapsed,
+  maskedToolText,
+  STATUS,
+  ToolDetail,
+  type ToolCall,
+  type ToolSnapshot,
+} from "./tool-detail";
+
 type Entry = ChatMessage["trace"][number];
 type MetaEvent = ChatMessage["events"][number];
-
-interface ToolCall {
-  key: string;
-  name: string;
-  /**
-   * `unknown` is not `failed`: the run ended without a completion event, so
-   * calling that a failure would invent an outcome. `cancelled` and
-   * `timeout` are the two ways a call can end without a result of its own.
-   */
-  status: "running" | "done" | "failed" | "unknown" | "cancelled" | "timeout";
-  args: string | null;
-  result: string | null;
-  error: string | null;
-  finished: boolean;
-}
 
 type Item =
   | { kind: "reasoning"; key: string; text: string }
@@ -102,24 +84,46 @@ function describeArgs(event: MetaEvent): string | null {
 }
 
 function foldCall(call: ToolCall, event: MetaEvent): ToolCall {
-  const done = event.metadata.is_done === true;
+  const { outcome, duration_ms, arguments: input } = event.metadata;
+  const done =
+    event.metadata.is_done === true ||
+    outcome === "done" ||
+    outcome === "failed";
   const error = event.metadata.err == null ? null : String(event.metadata.err);
   const result = resultText(event.metadata.result);
   // Keep cancelled and timed-out calls from being relabeled as completed.
-  const settled = call.status === "cancelled" || call.status === "timeout";
+  const interrupted =
+    outcome === "timeout" || outcome === "cancelled"
+      ? outcome
+      : call.status === "cancelled" || call.status === "timeout"
+        ? call.status
+        : null;
   return {
     ...call,
-    finished: call.finished || done,
+    finished: call.finished || done || interrupted != null,
+    duration:
+      typeof duration_ms === "number" &&
+      Number.isFinite(duration_ms) &&
+      duration_ms >= 0
+        ? duration_ms
+        : call.duration,
+    input:
+      call.input ??
+      (input == null
+        ? null
+        : typeof input === "string"
+          ? input
+          : JSON.stringify(input)),
     error: call.error ?? error,
     result: result ?? call.result,
     args: call.args ?? describeArgs(event),
-    status: settled
-      ? call.status
-      : call.finished || done
-        ? (call.error ?? error)
-          ? "failed"
-          : "done"
-        : "running",
+    status:
+      interrupted ??
+      (call.status === "failed" || outcome === "failed" || call.error || error
+        ? "failed"
+        : call.finished || done
+          ? "done"
+          : "running"),
   };
 }
 
@@ -182,6 +186,8 @@ export function buildTrace(trace: Entry[], streaming: boolean): Item[] {
         name,
         status: "running",
         args: null,
+        input: null,
+        duration: null,
         result: null,
         error: null,
         finished: false,
@@ -258,6 +264,7 @@ function Row({
     <div className="min-w-0">
       <div
         role={onToggle ? "button" : undefined}
+        aria-expanded={onToggle ? open : undefined}
         tabIndex={onToggle ? 0 : undefined}
         onClick={onToggle}
         onKeyDown={(event) => {
@@ -288,6 +295,9 @@ function Row({
   );
 }
 
+/** How close to the bottom still counts as "reading the newest line". */
+const FOLLOW_SLACK_PX = 24;
+
 function ReasoningRow({
   text,
   duration,
@@ -300,11 +310,39 @@ function ReasoningRow({
 }) {
   const [override, setOverride] = useState<boolean | null>(null);
   const open = override ?? live;
+  const box = useRef<HTMLDivElement>(null);
+  /**
+   * Whether the box should keep its tail in view.
+   *
+   * Reasoning is written faster than it can be read, so the newest line is the
+   * only interesting one — but only until the user scrolls up to read something
+   * earlier. That is a deliberate act, so following stops there and resumes by
+   * itself once they scroll back to the bottom.
+   */
+  const follow = useRef(true);
+
+  useLayoutEffect(() => {
+    const node = box.current;
+    if (!node || !live || !follow.current) return;
+    node.scrollTop = node.scrollHeight;
+  }, [text, live, open]);
+
+  const onScroll = () => {
+    const node = box.current;
+    if (!node) return;
+    const distance = node.scrollHeight - node.scrollTop - node.clientHeight;
+    follow.current = distance <= FOLLOW_SLACK_PX;
+  };
+
   return (
     <Row
       icon={<BrainIcon className="size-3.5 text-muted-foreground" />}
       open={open}
-      onToggle={() => setOverride(!open)}
+      onToggle={() => {
+        // Reopening is a request to see the newest text, not the old position.
+        follow.current = true;
+        setOverride(!open);
+      }}
       label={
         <span className="flex min-w-0 items-center gap-2">
           <span className="shrink-0 font-medium">思考过程</span>
@@ -324,7 +362,11 @@ function ReasoningRow({
         </span>
       }
     >
-      <div className="mt-1 ml-1.5 max-h-64 overflow-y-auto rounded-md border border-border bg-muted/30 px-2.5 py-2 text-[0.8rem] leading-6 whitespace-pre-wrap text-foreground/85">
+      <div
+        ref={box}
+        onScroll={onScroll}
+        className="mt-1 ml-1.5 max-h-64 overflow-y-auto rounded-md border border-border bg-muted/30 px-2.5 py-2 text-[0.8rem] leading-6 whitespace-pre-wrap text-foreground/85"
+      >
         {text}
       </div>
     </Row>
@@ -333,156 +375,60 @@ function ReasoningRow({
 
 function ToolRow({
   call,
-  running,
-  onCancel,
+  cancel,
+  open,
 }: {
   call: ToolCall;
-  /** Present while the server still holds this call; only then can it be cancelled. */
-  running?: RunningTool;
-  onCancel?: () => void;
+  cancel?: () => void;
+  open: () => void;
 }) {
-  const [open, setOpen] = useState(false);
-  const [copied, setCopied] = useState(false);
-
-  const copy = async () => {
-    const body = call.result ?? call.args;
-    if (!body) return;
-    if (await copyText(body)) {
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
-    } else {
-      toast.error("复制失败，请手动选中后复制");
-    }
-  };
-
-  const state =
-    call.status === "running"
-      ? "运行中…"
-      : call.status === "failed"
-        ? "失败"
-        : call.status === "cancelled"
-          ? "已取消"
-          : call.status === "timeout"
-            ? "已超时"
-            : call.status === "unknown"
-              ? "未返回"
-              : "完成";
-  const muted = call.status === "cancelled" || call.status === "timeout";
-
   return (
-    <Row
-      icon={<StatusIcon status={call.status} />}
-      open={open}
-      onToggle={() => setOpen((prev) => !prev)}
-      label={
-        <span className="flex min-w-0 items-center gap-2">
-          {/* Name first: the arguments alone do not say which tool produced them. */}
-          <code
-            className={cn(
-              "shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-[11px]",
-              call.status === "failed" && "text-destructive",
-            )}
-          >
-            {call.name}
-          </code>
-          {call.args && (
-            <span className="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
-              {snippet(call.args, 100)}
-            </span>
-          )}
-          <span
-            className={cn(
-              "shrink-0 text-[11px]",
-              call.status === "failed"
-                ? "text-destructive"
-                : muted
-                  ? "text-amber-600 dark:text-amber-400"
-                  : "text-muted-foreground",
-            )}
-          >
-            {state}
-          </span>
+    <div className="flex min-w-0 items-center gap-1 text-xs">
+      <button
+        type="button"
+        onClick={open}
+        title="查看工具输入、输出和耗时"
+        className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-1.5 py-1.5 text-left transition-colors hover:bg-muted/60"
+      >
+        <span className="shrink-0">
+          <StatusIcon status={call.status} />
         </span>
-      }
-      trailing={
-        running && onCancel ? (
-          <Button
-            variant="ghost"
-            size="sm"
-            className="h-6 shrink-0 gap-1 px-1.5 text-[11px] text-muted-foreground hover:text-destructive"
-            title="终止这次工具调用；本轮继续，模型会收到你填写的原因"
-            onClick={(event) => {
-              // The row itself toggles; the button must not also expand it.
-              event.stopPropagation();
-              onCancel();
-            }}
-          >
-            <BanIcon className="size-3" />
-            取消
-          </Button>
-        ) : call.result ? (
-          <span className="hidden max-w-56 shrink-0 truncate font-mono text-[11px] text-muted-foreground sm:block">
-            {snippet(call.result, 60)}
+        <code className="max-w-[42%] shrink-0 truncate font-mono text-[11px]">
+          {call.name}
+        </code>
+        <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
+          {call.args && snippet(maskedToolText(call.args), 100)}
+        </span>
+        {call.duration != null && (
+          <span className="hidden shrink-0 tabular-nums text-muted-foreground sm:inline">
+            {elapsed(call.duration)}
           </span>
-        ) : null
-      }
-    >
-      <div className="mt-1 ml-1.5 flex flex-col gap-1 rounded-md border border-border bg-muted/30 px-2 py-1.5">
-        <div className="flex gap-2 text-[11px] text-muted-foreground">
-          <span className="shrink-0">工具</span>
-          <span className="min-w-0 break-all">{call.name}</span>
-        </div>
-        <div className="flex gap-2 text-[11px] text-muted-foreground">
-          <span className="shrink-0">tool_id</span>
-          <code className="min-w-0 break-all">{call.key || "(none)"}</code>
-        </div>
-        {running && (
-          <div className="flex gap-2 text-[11px] text-muted-foreground">
-            <span className="shrink-0">超时</span>
-            <span>
-              {running.timeout > 0
-                ? `${running.timeout} 秒后自动终止`
-                : "永不超时"}
-            </span>
-          </div>
         )}
-        {call.args && (
-          <div className="flex flex-col gap-0.5 border-t border-border/60 pt-1">
-            <span className="text-[11px] text-muted-foreground">参数</span>
-            <pre className="max-h-40 overflow-auto rounded bg-background/70 px-2 py-1 font-mono text-[11px] leading-5 break-all whitespace-pre-wrap text-foreground">
-              {call.args}
-            </pre>
-          </div>
-        )}
-        {call.result && (
-          <div className="flex flex-col gap-0.5 border-t border-border/60 pt-1">
-            <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
-              <span>返回</span>
-              <span>
-                {call.result.split("\n").length} 行 · {call.result.length} 字符
-              </span>
-              <Button
-                variant="ghost"
-                size="sm"
-                className="ml-auto h-6 gap-1 px-1.5 text-[11px]"
-                onClick={copy}
-              >
-                <CopyIcon className="size-3" />
-                {copied ? "已复制" : "复制"}
-              </Button>
-            </div>
-            <pre className="max-h-72 overflow-auto rounded bg-background/70 px-2 py-1 font-mono text-[11px] leading-5 break-all whitespace-pre-wrap text-foreground">
-              {call.result}
-            </pre>
-          </div>
-        )}
-        {call.error && (
-          <div className="font-mono text-[11px] break-all whitespace-pre-wrap text-destructive">
-            {call.error}
-          </div>
-        )}
-      </div>
-    </Row>
+        <span
+          className={cn(
+            "shrink-0",
+            call.status === "failed"
+              ? "text-destructive"
+              : "text-muted-foreground",
+          )}
+        >
+          {STATUS[call.status]}
+        </span>
+        <ChevronDownIcon className="size-3 shrink-0 -rotate-90 text-muted-foreground" />
+      </button>
+      {cancel && (
+        <Button
+          variant="ghost"
+          size="sm"
+          className="h-6 shrink-0 gap-1 px-1.5 text-[11px] text-muted-foreground hover:text-destructive"
+          title="仅取消这次工具调用，本轮继续"
+          onClick={cancel}
+        >
+          <BanIcon className="size-3" />
+          取消
+        </Button>
+      )}
+    </div>
   );
 }
 
@@ -641,7 +587,8 @@ function thinkingLabel(ms?: number): string | null {
  */
 function resultText(value: unknown): string | null {
   if (typeof value === "string") return value;
-  if (!Array.isArray(value)) return null;
+  if (!Array.isArray(value))
+    return value == null ? null : JSON.stringify(value);
   const parts: string[] = [];
   for (const block of value) {
     if (typeof block === "string") {
@@ -664,7 +611,13 @@ function resultText(value: unknown): string | null {
 /** One entry of the folded execution block: a step row or a line of narration. */
 export type ProcessItem =
   | { kind: "text"; key: string; text: string; live: boolean }
-  | { kind: "step"; key: string; item: Exclude<Item, { kind: "text" }> };
+  | {
+      kind: "step";
+      key: string;
+      item: Exclude<Item, { kind: "text" }>;
+      /** Position in the turn's item list, so a step can tell if it is newest. */
+      index: number;
+    };
 
 type Run =
   | {
@@ -721,7 +674,7 @@ export function splitProcess(
         });
       return;
     }
-    process.push({ kind: "step", key: item.key, item });
+    process.push({ kind: "step", key: item.key, item, index });
   });
   // Text after the last event may be narration for a later tool call; keep it in the block.
   if (streaming && answer !== null && lastStep >= 0) {
@@ -730,6 +683,135 @@ export function splitProcess(
   }
   if (lastStep < 0) return { process: [], answer: answer };
   return { process, answer };
+}
+
+type StepRun = Extract<Run, { kind: "steps" }>;
+const categories = new Map([
+  ["file_read", "读取文件"],
+  ["read_file", "读取文件"],
+  ["file_search", "搜索文件"],
+  ["file_list", "浏览目录"],
+  ["file_write", "写入文件"],
+  ["write_file", "写入文件"],
+  ["unix_run", "执行命令"],
+  ["pwsh_run", "执行命令"],
+  ["shell", "执行命令"],
+  ["spawn_agent", "委派子代理"],
+  ["wait_agent", "等待子代理"],
+  ["list_agents", "查看子代理"],
+  ["send_message", "联系子代理"],
+  ["todo_write", "更新任务"],
+  ["todo_update", "更新任务"],
+]);
+
+function category(entry: StepRun["items"][number]) {
+  const item = entry.item;
+  if (item.kind === "tool")
+    return categories.get(item.call.name) ?? item.call.name;
+  return item.kind === "reasoning" ? "思考过程" : "执行记录";
+}
+
+/** Do not count file calls as unique files: a tool may read multiple ranges. */
+export function groupSteps(runs: Run[]): Run[] {
+  const groups: Run[] = [];
+  for (const run of runs) {
+    if (run.kind === "text") {
+      groups.push(run);
+      continue;
+    }
+    for (const entry of run.items) {
+      const last = groups.at(-1);
+      if (
+        last?.kind === "steps" &&
+        last.items[0].item.kind === entry.item.kind &&
+        category(last.items[0]) === category(entry)
+      ) {
+        last.items.push(entry);
+      } else
+        groups.push({ kind: "steps", key: `g-${entry.key}`, items: [entry] });
+    }
+  }
+  return groups;
+}
+
+function StepBlock({
+  run,
+  failed,
+  renderStep,
+}: {
+  run: StepRun;
+  failed: boolean;
+  renderStep: (
+    item: Exclude<Item, { kind: "text" }>,
+    index: number,
+  ) => React.ReactNode;
+}) {
+  const [override, setOverride] = useState<boolean | null>(null);
+  const first = run.items[0];
+  if (first.item.kind !== "tool") {
+    return (
+      <div className="mb-1 min-w-0">
+        {run.items.map((entry) => renderStep(entry.item, entry.index))}
+      </div>
+    );
+  }
+  const calls = run.items.flatMap(({ item }) =>
+    item.kind === "tool" ? [item.call] : [],
+  );
+  const running = calls.filter((call) => call.status === "running").length;
+  const issues = calls.filter(
+    (call) => call.status !== "running" && call.status !== "done",
+  );
+  const status =
+    issues.find((call) => call.status === "failed")?.status ??
+    issues[0]?.status ??
+    (running ? "running" : "done");
+  const expanded = override ?? (running > 0 || issues.length > 0 || failed);
+  const preview = calls.length === 1 ? calls[0].args : null;
+  return (
+    <div className="mb-1 min-w-0">
+      <button
+        type="button"
+        onClick={() => setOverride(!expanded)}
+        aria-expanded={expanded}
+        className="flex w-full min-w-0 items-center gap-2 rounded-md px-1.5 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-muted/50"
+      >
+        <span className="shrink-0">
+          <StatusIcon status={status} />
+        </span>
+        <span className="max-w-[50%] truncate font-medium text-foreground">
+          {category(first)}
+        </span>
+        {calls.length > 1 && (
+          <span className="shrink-0 tabular-nums">{calls.length} 次</span>
+        )}
+        {running > 0 && <span className="shrink-0">{running} 项运行中</span>}
+        {issues.length > 0 && (
+          <span className="shrink-0 text-destructive">
+            {issues.length === 1
+              ? STATUS[issues[0].status]
+              : `${issues.length} 项未完成`}
+          </span>
+        )}
+        {!expanded && preview && (
+          <span className="min-w-0 truncate font-mono text-[11px]">
+            {snippet(maskedToolText(preview))}
+          </span>
+        )}
+        <ChevronDownIcon
+          className={cn(
+            "size-3 shrink-0 transition-transform",
+            !expanded && "-rotate-90",
+          )}
+        />
+      </button>
+      {expanded && (
+        <div className="ml-3 border-l pl-2">
+          {run.items.map((entry) => renderStep(entry.item, entry.index))}
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function Trace({
@@ -761,6 +843,22 @@ export function Trace({
           })),
         ];
   const items = buildTrace(trace, streaming);
+  const { showDetail } = useWorkbench();
+  const [feed] = useState(createToolFeed);
+  const snapshots = new Map<string, ToolSnapshot>();
+  for (const item of items) {
+    if (item.kind !== "tool") continue;
+    const call = item.call;
+    const running =
+      call.status === "running" ? runningTools?.[call.key] : undefined;
+    const cancel =
+      running && onCancelTool ? () => onCancelTool(running) : undefined;
+    snapshots.set(call.key, { call, running, cancel });
+  }
+  useLayoutEffect(() => {
+    feed.update(snapshots);
+  }, [feed, snapshots]);
+  useLayoutEffect(() => () => feed.update(new Map()), [feed]);
   if (items.length === 0) return null;
 
   const compactionSettled = message.events.some((event) => {
@@ -784,14 +882,18 @@ export function Trace({
       );
     }
     if (item.kind === "tool") {
-      const running = runningTools?.[item.call.key];
-      const live = item.call.status === "running" ? running : undefined;
+      const call = item.call;
       return (
         <ToolRow
           key={item.key}
-          call={item.call}
-          running={live}
-          onCancel={live && onCancelTool ? () => onCancelTool(live) : undefined}
+          call={call}
+          cancel={snapshots.get(call.key)?.cancel}
+          open={() =>
+            showDetail(
+              "工具详情",
+              <ToolDetail key={call.key} id={call.key} feed={feed} />,
+            )
+          }
         />
       );
     }
@@ -808,69 +910,22 @@ export function Trace({
     );
   };
 
-  const tools = process.filter(
-    (entry) => entry.kind === "step" && entry.item.kind === "tool",
-  ).length;
-  const notes = process.filter((entry) => entry.kind === "text").length;
-
-  // Open while the turn runs so the user can watch; folded once it is history.
-  const [open, setOpen] = useState<boolean | null>(null);
-  const expanded = open ?? streaming;
-
   // Narration between steps is content the user reads, so it stays at full
   // contrast outside the grey block; only the steps themselves fold away.
-  const runs = splitRuns(process);
-
-  const block = (run: Extract<Run, { kind: "steps" }>) => (
-    <div
-      key={run.key}
-      className="mb-2 overflow-hidden rounded-lg border border-border/70 bg-muted/20"
-    >
-      <button
-        type="button"
-        onClick={() => setOpen((prev) => !(prev ?? streaming))}
-        aria-expanded={expanded}
-        className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-left text-[11px] text-muted-foreground transition-colors hover:bg-muted/40"
-      >
-        <ChevronDownIcon
-          className={cn(
-            "size-3 shrink-0 transition-transform",
-            expanded && "rotate-180",
-          )}
-        />
-        {streaming ? (
-          <Loader2Icon className="size-3 shrink-0 animate-spin" />
-        ) : failed ? (
-          <CircleAlertIcon className="size-3 shrink-0 text-destructive" />
-        ) : (
-          <CheckIcon className="size-3 shrink-0 text-emerald-600 dark:text-emerald-400" />
-        )}
-        <span className="font-medium text-foreground">
-          {streaming ? "执行中" : failed ? "执行中断" : "执行过程"}
-        </span>
-        <span>· {run.items.length} 步</span>
-        {tools > 0 && <span>· {tools} 个工具</span>}
-        {notes > 0 && <span>· {notes} 段说明</span>}
-        {duration && <span>· 思考 {duration}</span>}
-      </button>
-      {expanded && (
-        <div className="flex flex-col gap-1 border-t border-border/60 py-1.5 pl-2.5 pr-2">
-          {run.items.map((entry) =>
-            renderStep(
-              entry.item,
-              items.findIndex((item) => item.key === entry.key),
-            ),
-          )}
-        </div>
-      )}
-    </div>
-  );
+  const runs = groupSteps(splitRuns(process));
 
   return (
     <>
-      {runs.map((run) =>
+      {runs.map((run, index) =>
         run.kind === "steps" ? (
-          block(run)
+          <StepBlock
+            key={run.key}
+            run={run}
+            // Only the segment the turn died in was interrupted; earlier ones
+            // finished normally and should not be labelled as broken.
+            failed={failed && index === runs.length - 1}
+            renderStep={renderStep}
+          />
         ) : (
           <Markdown
             key={run.key}
