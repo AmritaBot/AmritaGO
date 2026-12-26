@@ -11,7 +11,7 @@ import hashlib
 import json
 from typing import Any, Literal, Union, get_args, get_origin
 
-from amrita_core import get_config
+from amrita_core import get_config, set_config
 from amrita_core.config import AmritaConfig
 from amrita_sense.logging import logger
 from pydantic import BaseModel, ValidationError
@@ -21,6 +21,7 @@ from app.core.storage import read_json, write_json
 
 # Short Chinese labels; the library's English description stays as a tooltip.
 FIELD_LABELS: dict[str, str] = {
+    "response.collect_metrics": "采集请求性能指标",
     "llm.max_tokens": "输出 Token 上限",
     "llm.llm_timeout": "请求超时（秒）",
     "llm.max_retries": "重试次数",
@@ -28,31 +29,26 @@ FIELD_LABELS: dict[str, str] = {
     "llm.context_strategy": "上下文超限策略",
     "llm.compaction_trigger_ratio": "压缩触发比例",
     "llm.slide_target_ratio": "滑动裁剪目标比例",
-    "llm.memory_length_limit": "历史消息条数上限",
     "function_config.agent_tool_parallel_limit": "工具并行上限",
     "llm.enable_overflow_recovery": "超限后自动恢复",
     "llm.enable_multi_modal": "启用多模态",
     "llm.session_tokens_windows": "默认上下文窗口",
-    "llm.compaction_max_tokens": "摘要输出上限",
+    "llm.compaction_max_tokens": "摘要最低输出预算",
     "function_config.use_minimal_context": "精简上下文",
-    "function_config.agent_tool_call_limit": "工具调用轮数上限",
-    "function_config.agent_tool_refusal_rounds": "超限后拒绝轮数",
+    "function_config.agent_tool_call_limit": "Agent 每回合最大轮数",
     "function_config.validate_tool_arguments": "校验工具参数",
     "function_config.agent_step_token_budget": "单步 Token 预算",
     "function_config.agent_middle_message": "允许中间消息",
     "builtin.tool_calling_mode": "工具调用模式",
     "builtin.agent_thought_mode": "思考模式",
     "builtin.loop_reasoning_trigger": "重复推理上限",
-    "builtin.react_config.structured_reasoning": "结构化推理",
-    "builtin.react_config.reasoning_depth": "推理深度",
-    "builtin.react_config.enable_reflection": "启用自我反思",
-    "builtin.react_config.reflection_depth": "反思轮数",
-    "builtin.react_config.reasoning_aware_tools": "按推理排序工具",
-    "builtin.react_config.tool_prediction": "预测所需工具",
 }
 
 # Replaces the library docs; "thinking" here always means the prompted flags.
 FIELD_DESCRIPTIONS: dict[str, str] = {
+    "response.collect_metrics": (
+        "由 AmritaCore 记录模型请求耗时、首个 Token 延迟等性能指标。关闭后仍会统计用量和费用。"
+    ),
     "builtin.tool_calling_mode": (
         "决定框架允许模型用几轮工具：agent 一轮一轮调下去，直到模型不再要工具；"
         "rag 只执行一轮工具，把结果当检索内容直接作答；none 不执行工具调用，只回答。"
@@ -63,24 +59,6 @@ FIELD_DESCRIPTIONS: dict[str, str] = {
         "chat 直接回答；reasoning 先推理再执行；"
         "reasoning-required 每次调用工具前必须分析；reasoning-optional 允许但不强制。"
         "模型已开启原生思考时再用 reasoning 会造成双重消耗。"
-    ),
-    "builtin.react_config.structured_reasoning": (
-        "让模型按 analyze -> plan -> execute -> verify 四段标记分步推理。"
-        "这也是提示词层的引导，不改变请求参数；"
-        "模型本身已有原生思考时再开启，输出预算会被两套推理一起吃掉。"
-    ),
-    "builtin.react_config.reasoning_depth": (
-        "结构化推理的步骤上限。越大越慢、越费 token；需要先开启结构化推理才生效。"
-    ),
-    "builtin.react_config.enable_reflection": (
-        "执行完后再追加一轮自我检查，适合容易漏步骤的任务，代价是额外调用。"
-    ),
-    "builtin.react_config.reflection_depth": ("自我反思的轮数上限，仅在上面的开关开启时生效。"),
-    "builtin.react_config.reasoning_aware_tools": (
-        "按当前推理内容给工具排序，把更可能用到的排在前面。"
-    ),
-    "builtin.react_config.tool_prediction": (
-        "推理阶段先预测将要调用的工具，需要先开启结构化推理才有效果。"
     ),
     "builtin.loop_reasoning_trigger": ("连续推理多少次后放弃。设得太小会让复杂任务提前收尾。"),
 }
@@ -98,23 +76,8 @@ UNSAFE_FIELDS: dict[str, str] = {
     "builtin.loop_reasoning_trigger": (
         "连续推理达到这个次数就放弃循环，设得太小会让复杂任务提前收尾。"
     ),
-    "builtin.react_config.structured_reasoning": (
-        "改变提示词结构（analyze/plan/execute/verify），部分模型会因此偏离工具调用格式。"
-    ),
-    "builtin.react_config.reasoning_depth": "只在结构化推理开启时生效，影响每轮的推理展开层数。",
-    "builtin.react_config.enable_reflection": (
-        "每步结束后追加一轮自我检查，改变实际请求次数与最终回答的取舍。"
-    ),
-    "builtin.react_config.reflection_depth": "反思轮数，与上面的开关联动。",
-    "builtin.react_config.reasoning_aware_tools": (
-        "按推理内容重排工具顺序，会改变模型的选择倾向。"
-    ),
-    "builtin.react_config.tool_prediction": "预测工具列表会参与后续工具选择，弃用后行为不一定回到原样。",
     "function_config.agent_tool_call_limit": (
-        "工具调用总轮数上限。调小会让多步骤任务在中途被硬性中断。"
-    ),
-    "function_config.agent_tool_refusal_rounds": (
-        "达到上限后继续拒绝几轮，影响被中断后模型还能不能收尾。"
+        "按模型迭代轮数计，不是工具个数。达到上限后按「行为」设置收尾或询问是否继续。"
     ),
     "function_config.agent_middle_message": (
         "允许工具执行前先输出说明。关掉后过程信息会并入最终回答，时序改变。"
@@ -131,15 +94,34 @@ UNSAFE_FIELDS: dict[str, str] = {
     "llm.compaction_trigger_ratio": "压缩触发的时机，设得过大可能已经超限才压缩。",
     "llm.slide_target_ratio": "滑动裁剪保留多少上下文，设得过小会让模型丢掉任务前提。",
     "llm.enable_overflow_recovery": "超限后的自动恢复，关闭后超限直接失败。",
-    "llm.memory_length_limit": "历史消息条数上限，超出部分不进入请求，Agent 会“忘记”早期内容。",
 }
 
-# UI-editable fields (dotted paths into `AmritaConfig`); `agent_tool_call_limit` is raised from the library's 10.
+# Leave room for tool results between the last usage report and the next request.
 APP_DEFAULTS: dict[str, Any] = {
-    "function_config.agent_tool_call_limit": 50,
+    "function_config.agent_tool_call_limit": 100,
+    "llm.compaction_trigger_ratio": 0.8,
+    "llm.slide_target_ratio": 0.5,
+    "llm.compaction_max_tokens": 4096,
 }
 
+
+def _defaults_for(raw: dict[str, Any]) -> dict[str, Any]:
+    """Keep partial snapshots valid without overriding either explicit ratio."""
+    defaults = APP_DEFAULTS.copy()
+    llm = raw.get("llm")
+    if isinstance(llm, dict):
+        trigger = llm.get("compaction_trigger_ratio")
+        target = llm.get("slide_target_ratio")
+        if isinstance(target, (int, float)) and target >= defaults["llm.compaction_trigger_ratio"]:
+            defaults["llm.compaction_trigger_ratio"] = min(1.0, target + 0.1)
+        if isinstance(trigger, (int, float)) and trigger <= defaults["llm.slide_target_ratio"]:
+            defaults["llm.slide_target_ratio"] = trigger / 2
+    return defaults
+
+# memory_length_limit and agent_tool_refusal_rounds are owned by the Behavior
+# panel and overridden by for_run(). Never expose the raw provider response here.
 EDITABLE_FIELDS: tuple[str, ...] = (
+    "response.collect_metrics",
     "llm.max_tokens",
     "llm.llm_timeout",
     "llm.max_retries",
@@ -147,7 +129,6 @@ EDITABLE_FIELDS: tuple[str, ...] = (
     "llm.context_strategy",
     "llm.compaction_trigger_ratio",
     "llm.slide_target_ratio",
-    "llm.memory_length_limit",
     "llm.enable_overflow_recovery",
     "llm.enable_multi_modal",
     "llm.session_tokens_windows",
@@ -156,19 +137,12 @@ EDITABLE_FIELDS: tuple[str, ...] = (
     "function_config.agent_tool_call_limit",
     # Core 1.4: how many concurrency-safe calls of one round may overlap.
     "function_config.agent_tool_parallel_limit",
-    "function_config.agent_tool_refusal_rounds",
     "function_config.validate_tool_arguments",
     "function_config.agent_step_token_budget",
     "function_config.agent_middle_message",
     "builtin.tool_calling_mode",
     "builtin.agent_thought_mode",
     "builtin.loop_reasoning_trigger",
-    "builtin.react_config.structured_reasoning",
-    "builtin.react_config.reasoning_depth",
-    "builtin.react_config.enable_reflection",
-    "builtin.react_config.reflection_depth",
-    "builtin.react_config.reasoning_aware_tools",
-    "builtin.react_config.tool_prediction",
 )
 
 
@@ -343,32 +317,32 @@ class ConfigRejected(Exception):
         self.current_hash = current_hash
 
 
-def _defaults() -> dict[str, Any]:
-    """The library's defaults, from the live config if there is one.
-
-    Falls back to a fresh model so read-only endpoints (and probes) still work
-    before `set_config` has run at startup.
-    """
-    try:
-        return get_config().model_dump(mode="json")
-    except RuntimeError:
-        return AmritaConfig().model_dump(mode="json")
-
-
-async def load_raw() -> dict[str, Any]:
-    """The persisted config snapshot, or the library defaults if never saved."""
-    raw = await read_json(PATHS.core_config)
-    if raw:
-        return raw
-    return _defaults()
+def _validated(raw: dict[str, Any]) -> AmritaConfig:
+    """Apply application defaults without changing or persisting the source document."""
+    data = {key: dict(value) if isinstance(value, dict) else value for key, value in raw.items()}
+    for path, value in _defaults_for(raw).items():
+        section, field = path.split(".")
+        group = data.setdefault(section, {})
+        if isinstance(group, dict):
+            group.setdefault(field, value)
+    validated = AmritaConfig.model_validate(data)
+    # A partial form save must not rotate the running process's leak-detection cookie.
+    if "cookie" not in validated.cookie.model_fields_set:
+        try:
+            validated.cookie.cookie = get_config().cookie.cookie
+        except RuntimeError:  # Editing before minimal_init.
+            pass
+    return validated
 
 
 def editable_values(raw: dict[str, Any]) -> dict[str, Any]:
+    """Fill missing knobs even for partial configuration from an older release."""
     flat = flatten(raw)
+    defaults = _defaults_for(raw)
     return {
-        path: flat[path] if path in flat else APP_DEFAULTS[path]
+        path: flat.get(path, defaults.get(path, schema["default"]))
         for path in EDITABLE_FIELDS
-        if path in flat or path in APP_DEFAULTS
+        if (schema := field_schema(path)) is not None
     }
 
 
@@ -385,15 +359,9 @@ async def read_config() -> dict[str, Any]:
       `removed` with its raw value, so the user can see what their old
       config contained and drop it deliberately.
     """
-    stored = await read_json(PATHS.core_config)
-    raw = stored or _defaults()
-    values = editable_values(raw)
-    model_flat = flatten(_defaults())
-    file_flat = flatten(stored) if stored else {}
-    # A file silent about a knob keeps the library default; show what will run.
-    for path, value in APP_DEFAULTS.items():
-        if path not in file_flat:
-            values[path] = value
+    stored = await read_json(PATHS.core_config) or {}
+    values = editable_values(stored)
+    file_flat = flatten(stored)
 
     fields: list[dict[str, Any]] = []
     for path in EDITABLE_FIELDS:
@@ -407,7 +375,7 @@ async def read_config() -> dict[str, Any]:
     removed = [
         {"path": path, "value": file_flat[path]}
         for path in sorted(file_flat)
-        if path not in model_flat
+        if _resolve_model(AmritaConfig, path) is None
     ]
     return {
         "values": values,
@@ -430,8 +398,12 @@ async def prune_unknown() -> dict[str, Any]:
     raw = await read_json(PATHS.core_config)
     if not raw:
         return await read_config()
-    validated = AmritaConfig.model_validate(raw)
-    await write_json(PATHS.core_config, validated.model_dump(mode="json"))
+    validated = _validated(raw)
+    # Exclude defaults injected for validation, including the runtime cookie.
+    stored = {k: set(v) if isinstance(v, dict) else True for k, v in raw.items()}
+    cleaned = validated.model_dump(mode="json", exclude_unset=True, include=stored)
+    await write_json(PATHS.core_config, cleaned)
+    set_config(validated)
     logger.info("Pruned keys that the current AmritaConfig no longer defines")
     return await read_config()
 
@@ -443,14 +415,14 @@ async def save_config(submitted: dict[str, Any], provided_hash: str) -> dict[str
     safe. Validation runs against the complete merged config, which means a
     cross-field rule (e.g. slide target vs. compaction trigger) still fires.
     """
-    current_raw = await load_raw()
+    current_raw = await read_json(PATHS.core_config) or {}
     current_values = editable_values(current_raw)
     current_hash = content_hash(current_values)
 
     if provided_hash != current_hash:
         raise ConfigRejected("配置已被修改，请刷新后重试", current_hash=current_hash)
 
-    unknown = [path for path in submitted if path not in EDITABLE_FIELDS]
+    unknown = [path for path in submitted if path not in current_values]
     if unknown:
         raise ConfigRejected(
             "包含不可修改的字段",
@@ -472,7 +444,7 @@ async def save_config(submitted: dict[str, Any], provided_hash: str) -> dict[str
         _set_path(merged, path, coerced)
 
     try:
-        validated = AmritaConfig.model_validate(merged)
+        validated = _validated(merged)
     except ValidationError as exc:
         errors = [
             {
@@ -484,30 +456,23 @@ async def save_config(submitted: dict[str, Any], provided_hash: str) -> dict[str
         logger.warning(f"Rejected core config: {errors}")
         raise ConfigRejected("配置校验失败", errors=errors) from None
 
-    payload = validated.model_dump(mode="json")
-    await write_json(PATHS.core_config, payload)
+    # Core silently drops unknown keys (including the old builtin.react_config).
+    # Only the explicit prune action is allowed to remove them from disk.
+    canonical = flatten(validated.model_dump(mode="json"))
+    for path in submitted:
+        _set_path(merged, path, canonical[path])
+    await write_json(PATHS.core_config, merged)
+    set_config(validated)
 
-    new_values = editable_values(payload)
+    new_values = editable_values(merged)
     return {"values": new_values, "hash": content_hash(new_values)}
 
 
 async def apply_on_startup() -> None:
     """Install the persisted snapshot into the running library."""
-    from amrita_core import set_config
-
     raw = await read_json(PATHS.core_config) or {}
     try:
-        data = AmritaConfig.model_validate(raw).model_dump()
-        # Keys the file omits get the app's overrides, not the library defaults.
-        stored = flatten(raw)
-        changed = False
-        for path, value in APP_DEFAULTS.items():
-            if path not in stored:
-                _set_path(data, path, value)
-                changed = True
-        set_config(AmritaConfig.model_validate(data))
-        logger.info(
-            "Loaded AmritaCore config from disk" + (" (app defaults applied)" if changed else "")
-        )
+        set_config(_validated(raw))
+        logger.info("Loaded AmritaCore config with application defaults")
     except ValidationError as exc:
         logger.warning(f"Ignoring invalid core.json: {exc}")

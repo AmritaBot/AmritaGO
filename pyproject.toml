@@ -13,4 +13,5 @@ typeCheckingMode = "standard"
 venvPath = "."
 venv = ".venv"
 include = ["backend/app"]
+extraPaths = ["backend/scripts"]
 exclude = ["**/__pycache__", "frontend"]
