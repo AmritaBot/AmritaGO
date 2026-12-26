@@ -2,43 +2,71 @@
  * Renders a string with credential-looking tokens masked, revealing the
  * original on hover or keyboard focus.
  *
- * The revealed value is a real DOM node, so a determined reader can still get
- * it — that is the point. This is about not leaving keys on screen when you
- * screenshot a conversation, not about hiding them from the person who typed
- * them.
+ * Only mount the plaintext during an explicit reveal. This is display privacy,
+ * not encryption: the original message and sent payload are unchanged.
  */
 
-import { useMemo } from "react";
+import { useId, useMemo, useState } from "react";
 
 import { maskSecret, splitSecrets } from "@/lib/secrets";
 import { cn } from "@/lib/utils";
 
-function SecretToken({ value }: { value: string }) {
-  const masked = maskSecret(value);
+/**
+ * One masked value: a truncated chip that reveals the original on hover or
+ * keyboard focus.
+ *
+ * `masked` is passed in when the caller knows what the hidden form should look
+ * like — a `<pwd>` span has no prefix to keep, so it is not the same shape as a
+ * provider key.
+ */
+export function MaskedToken({
+  value,
+  masked,
+}: {
+  value: string;
+  masked?: string;
+}) {
+  const shown = masked ?? maskSecret(value);
+  const tooltipId = useId();
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const revealed = hovered || focused;
   return (
     // Use tabIndex so the inline control remains valid inside links.
-    <span className="group/secret relative inline">
+    <span className="relative inline">
       <span
         tabIndex={0}
-        title={value}
+        aria-describedby={revealed ? tooltipId : undefined}
+        onMouseEnter={() => setHovered(true)}
+        onMouseLeave={() => setHovered(false)}
+        onFocus={() => setFocused(true)}
+        onBlur={() => setFocused(false)}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") {
+            setFocused(false);
+            setHovered(false);
+          }
+        }}
         className={cn(
           "cursor-help rounded-[3px] bg-current/15 px-1 font-mono text-[0.9em] underline decoration-dotted underline-offset-2",
           "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-current/40",
         )}
       >
-        {masked}
+        {shown}
       </span>
-      <span
-        role="tooltip"
-        className={cn(
-          "pointer-events-none absolute top-full left-0 z-30 mt-1 hidden w-max max-w-[min(80vw,32rem)]",
-          "rounded-md border border-border bg-popover px-2 py-1 font-mono text-[11px] leading-relaxed break-all",
-          "text-popover-foreground shadow-md",
-          "group-hover/secret:block group-focus-within/secret:block",
-        )}
-      >
-        {value}
-      </span>
+      {revealed && (
+        <span
+          id={tooltipId}
+          role="tooltip"
+          className={cn(
+            "pointer-events-none absolute top-full left-0 z-30 mt-1 w-max max-w-[min(80vw,32rem)]",
+            "rounded-md border border-border bg-popover px-2 py-1 font-mono text-[11px] leading-relaxed break-all whitespace-pre-wrap",
+            "text-popover-foreground shadow-md",
+          )}
+        >
+          {value}
+        </span>
+      )}
     </span>
   );
 }
@@ -60,7 +88,7 @@ export function SecretText({
         typeof part === "string" ? (
           part
         ) : (
-          <SecretToken
+          <MaskedToken
             key={`${index}-${part.secret.slice(-4)}`}
             value={part.secret}
           />

@@ -1,5 +1,7 @@
 /** Mask credential-shaped tokens in displayed text only; stored and sent values remain unchanged. */
 
+import { fromMarkdown } from "mdast-util-from-markdown";
+
 const RULES: string[] = [
   // Match provider prefixes longest-first to avoid shorter-prefix collisions.
   String.raw`sk-ant-[A-Za-z0-9_-]{8,}`,
@@ -56,4 +58,67 @@ export function maskSecret(value: string): string {
 export function hasSecret(text: string): boolean {
   SECRET_RE.lastIndex = 0;
   return SECRET_RE.test(text);
+}
+
+export const PASSWORD_MASK = "••••••••";
+const NO_PASSWORDS: ReadonlyMap<string, string> = new Map();
+
+/** Only CommonMark code nodes are literal examples. In particular, escaped
+ * backticks do not open a code span. Never treat an arbitrary HTML node as code. */
+function codeRanges(source: string) {
+  const ranges: { start: number; end: number }[] = [];
+  if (!/`|~~~|^(?: {4}|\t)/m.test(source)) return ranges;
+  const tree = fromMarkdown(source);
+  function visit(node: (typeof tree.children)[number] | typeof tree) {
+    if (node.type === "code" || node.type === "inlineCode") {
+      const start = node.position?.start.offset;
+      const end = node.position?.end.offset;
+      if (start !== undefined && end !== undefined) ranges.push({ start, end });
+    } else if ("children" in node) {
+      for (const child of node.children) visit(child);
+    }
+  }
+  visit(tree);
+  return ranges;
+}
+
+/** Strip raw secrets before Streamdown can split blocks, repair syntax or
+ * interpret their punctuation. Incomplete spans have no revealable value. */
+export function protectPasswords(source: string, id: string) {
+  const open = /<pwd\s*>/gi;
+  let match = open.exec(source);
+  if (!match) return { text: source, values: NO_PASSWORDS };
+
+  const ranges = codeRanges(source);
+  let range = 0;
+  let prefix = `amrita-pwd:${id}:`;
+  while (source.includes(prefix)) prefix += ":";
+  const values = new Map<string, string>();
+  const close = /<\/pwd\s*>/gi;
+  let text = "";
+  let start = 0;
+  do {
+    while (range < ranges.length && ranges[range].end <= match.index) range++;
+    close.lastIndex = open.lastIndex;
+    const closing = close.exec(source);
+    const code = ranges[range];
+    // A delimiter inside an earlier password disappears during replacement.
+    // Do not let it open a literal code region around a later password. The
+    // complete example, including its closing tag, must be inside the node.
+    if (
+      code && code.start >= start && code.start <= match.index &&
+      closing && close.lastIndex <= code.end
+    ) continue;
+    text += source.slice(start, match.index);
+    if (!closing) return { text: text + PASSWORD_MASK, values };
+    const key = prefix + values.size;
+    values.set(key, source.slice(open.lastIndex, closing.index));
+    // Keep adjacent code spans distinct and prevent a trailing backslash
+    // from escaping the generated opening delimiter.
+    if (text.endsWith("`") || text.endsWith("\\")) text += "\u200b";
+    text += `\`${key}\``;
+    if (source[close.lastIndex] === "`") text += "\u200b";
+    start = open.lastIndex = close.lastIndex;
+  } while ((match = open.exec(source)));
+  return { text: text + source.slice(start), values };
 }

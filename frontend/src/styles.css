@@ -2,6 +2,11 @@
 @import "tw-animate-css";
 @import "katex/dist/katex.min.css";
 
+/* Streamdown ships its utility classes inside its own bundle, so Tailwind has
+   to scan that bundle or the wrapper's spacing and caret rules never appear. */
+@source "../node_modules/streamdown/dist/*.js";
+@source "../node_modules/@streamdown/math/dist/*.js";
+
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
@@ -266,9 +271,32 @@
 
 /* A sent user message sits on the primary colour, so the shared Markdown rules
    (which assume a page-coloured background) would paint dark-on-dark. Keep the
-   same structure, swap the palette to the bubble's foreground. */
+   same structure, swap the palette to the bubble's foreground.
+ *
+ * The tints are derived with relative colour syntax rather than `@apply .../15`
+ * or `color-mix()`, and that is not a style preference:
+ *
+ *  - `@apply` with *two* alpha-modified colours keeps only the first one's
+ *    `@supports (color: color-mix(...))` override; the rest fall back to the
+ *    opaque colour. That is how inline code inside a bubble ended up with the
+ *    bubble's own text colour as its background -- white on white.
+ *  - `color-mix()` written by hand is rewritten the same way, and a custom
+ *    property cannot carry an `@supports` override at all, so the tint silently
+ *    collapses to the solid colour.
+ *
+ * `oklch(from <colour> l c h / N%)` is left alone by the compiler and keeps the
+ * alpha, so the tints below stay in step with `--primary-foreground` in both
+ * themes instead of duplicating its value. */
 .md-user {
   @apply text-sm leading-6 max-sm:text-[15px] max-sm:leading-7;
+  --ink: var(--primary-foreground);
+  --ink-10: oklch(from var(--primary-foreground) l c h / 10%);
+  --ink-15: oklch(from var(--primary-foreground) l c h / 15%);
+  --ink-20: oklch(from var(--primary-foreground) l c h / 20%);
+  --ink-25: oklch(from var(--primary-foreground) l c h / 25%);
+  --ink-30: oklch(from var(--primary-foreground) l c h / 30%);
+  --ink-40: oklch(from var(--primary-foreground) l c h / 40%);
+  --ink-80: oklch(from var(--primary-foreground) l c h / 80%);
 }
 
 /* A bubble is not a document: a `#` heading should not dwarf the text around
@@ -286,19 +314,32 @@
 }
 
 .md-user a {
-  @apply text-primary-foreground underline decoration-primary-foreground/40 underline-offset-4 hover:decoration-primary-foreground;
+  @apply underline underline-offset-4;
+  color: var(--ink);
+  text-decoration-color: var(--ink-40);
+}
+
+.md-user a:hover {
+  text-decoration-color: var(--ink);
 }
 
 .md-user blockquote {
-  @apply border-primary-foreground/30 text-primary-foreground/80;
+  border-color: var(--ink-30);
+  color: var(--ink-80);
 }
 
+/* Inline code: a tinted chip, not a solid block. It has to sit between the
+   bubble and its text, or the code reads as a redaction. */
 .md-user code:not(pre code) {
-  @apply border-primary-foreground/25 bg-primary-foreground/15 text-primary-foreground;
+  @apply rounded border px-1.5 py-0.5 font-mono text-[0.85em];
+  border-color: var(--ink-25);
+  background-color: var(--ink-15);
+  color: var(--ink);
 }
 
 .md-user pre {
-  @apply border-primary-foreground/20 text-primary-foreground;
+  border-color: var(--ink-20);
+  color: var(--ink);
 }
 
 /* A fenced block keeps the page palette inside a bubble: the syntax colours are
@@ -314,19 +355,19 @@
 
 .md-user th,
 .md-user td {
-  @apply border-primary-foreground/25;
+  border-color: var(--ink-25);
 }
 
 .md-user th {
-  @apply bg-primary-foreground/10;
+  background-color: var(--ink-10);
 }
 
 .md-user hr {
-  @apply border-primary-foreground/25;
+  border-color: var(--ink-25);
 }
 
 .md-user .katex {
-  @apply text-primary-foreground;
+  color: var(--ink);
 }
 
 /* Syntax highlighting for fenced code blocks.
@@ -454,6 +495,11 @@
   @apply mx-auto h-auto max-w-full;
 }
 
+/* Same caveat as the bubble tints: two alpha colours in one rule keep only the
+   first override, so the surface is derived explicitly. */
 .mermaid-error {
-  @apply rounded-md border border-destructive/40 bg-destructive/5 p-3 font-mono text-xs whitespace-pre-wrap text-destructive;
+  @apply rounded-md border p-3 font-mono text-xs whitespace-pre-wrap;
+  border-color: oklch(from var(--destructive) l c h / 40%);
+  background-color: oklch(from var(--destructive) l c h / 5%);
+  color: var(--destructive);
 }
