@@ -1,17 +1,15 @@
 """Local shell execution for the agent.
 
-Every call is a fresh shell process that starts where the previous one ended;
-the directory is kept in a state file and refreshed from the shell's own OSC 7
-report. Completion comes from the OSC 133/633 markers the script emits, with a
-per-session nonce so command output cannot forge an exit code.
-
-Output is capped and spilled to `~/.amrita/shell`.
+Each logical terminal owns one interpreter until explicitly closed, interrupted
+or timed out. A per-command random marker delimits its output; no command,
+working directory or environment is passed through a shared host script.
 """
 
 from __future__ import annotations
 
 import asyncio
-import hashlib
+import base64
+import codecs
 import os
 import re
 import shutil
@@ -26,7 +24,8 @@ from pathlib import Path
 from typing import Any, Literal
 
 from app.core.config import PATHS
-from app.core.paths_translate import bash_style_for, native_path, shell_path
+from app.core.paths_translate import bash_style_for, shell_path
+from app.tools.shell_sandbox import sandbox_command, sandbox_identity
 
 # A session family, not an executable: `unix` covers bash and zsh.
 ShellKind = Literal["pwsh", "unix"]
@@ -47,7 +46,6 @@ DEFAULT_TIMEOUT = 60.0
 # Hard ceiling a caller cannot exceed.
 MAX_TIMEOUT = 600.0
 
-_MARKER_PREFIX = "]633;D;"
 _OSC_PREFIX = "]"
 
 
@@ -63,11 +61,13 @@ def _terminate(proc: asyncio.subprocess.Process) -> None:
     alive with a closed output pipe — invisible, unkillable from the UI, and
     still burning CPU after the user cancelled the call.
     """
+    if proc.returncode is not None:
+        return
     try:
         if os.name == "nt":
             proc.kill()
         else:
-            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            os.killpg(proc.pid, signal.SIGKILL)
     except OSError:
         # Fall back to killing the child when its process group is unavailable.
         try:
@@ -243,78 +243,6 @@ def is_utf8(encoding: str) -> bool:
     return encoding.strip().lower().replace(" ", "-") in _UTF8_ALIASES
 
 
-def _bash_script(
-    command: str,
-    start_dir: str,
-    state: Path,
-    nonce: str,
-    init: str = "",
-    style: str = "wsl",
-) -> str:
-    # `start_dir` is already in the shell's own form.
-    setup = f"{init}\n" if init.strip() else ""
-    return (
-        "set -o pipefail\n"
-        f"cd -- {_sh_quote(start_dir)} 2>/dev/null || true\n"
-        f"{setup}"
-        "printf '\\033]133;A\\007'\n"
-        "printf '\\033]133;B\\007'\n"
-        f"{command}\n"
-        "__amrita_rc=$?\n"
-        "printf '\\033]133;C\\007'\n"
-        f"pwd > {_sh_quote(shell_path('bash', state, style))}\n"
-        # Report where the shell actually ended up; the state file is the fallback.
-        "printf '\\033]7;file://localhost%s\\007' \"$(pwd)\"\n"
-        "printf '\\033]633;D;%s;" + nonce + '\\007\' "$__amrita_rc"\n'
-        'exit "$__amrita_rc"\n'
-    )
-
-
-def _pwsh_script(
-    command: str,
-    start_dir: str,
-    state: Path,
-    nonce: str,
-    init: str = "",
-    encoding: str = "utf-8",
-) -> str:
-    setup = f"{init}\n" if init.strip() else ""
-    # Force the child console to UTF-8, or CP936 mangles every redirect.
-    console = (
-        "$__amrita_enc = [System.Text.UTF8Encoding]::new($false)\n"
-        "[Console]::OutputEncoding = $__amrita_enc\n"
-        "$OutputEncoding = $__amrita_enc\n"
-        if is_utf8(encoding)
-        else ""
-    )
-    return (
-        "$ErrorActionPreference = 'Continue'\n"
-        f"{console}"
-        f"Set-Location -LiteralPath {_ps_quote(start_dir)}\n"
-        f"{setup}"
-        "$__amrita_rc = 0\n"
-        "$__amrita_esc = [char]27\n"
-        "$__amrita_bel = [char]7\n"
-        '[Console]::Out.Write("$__amrita_esc]133;A$__amrita_bel")\n'
-        '[Console]::Out.Write("$__amrita_esc]133;B$__amrita_bel")\n'
-        "try {\n"
-        f"{command}\n"
-        "if ($LASTEXITCODE -ne $null) { $__amrita_rc = $LASTEXITCODE }\n"
-        "} catch {\n"
-        "  Write-Error $_\n"
-        "  $__amrita_rc = 1\n"
-        "}\n"
-        '[Console]::Out.Write("$__amrita_esc]133;C$__amrita_bel")\n'
-        # OSC 7 wants a URI, so turn `C:\\a\\b` into `file:///C:/a/b`.
-        "$__amrita_pwd = (Get-Location).Path.Replace([char]92, [char]47)\n"
-        '[Console]::Out.Write("$__amrita_esc]7;file:///$__amrita_pwd/$__amrita_bel")\n'
-        f'[Console]::Out.Write("$__amrita_esc{_MARKER_PREFIX}$__amrita_rc;{nonce}$__amrita_bel")\n'
-        "[Console]::Out.Flush()\n"
-        f"[IO.File]::WriteAllText({_ps_quote(str(state))}, (Get-Location).Path)\n"
-        "exit $__amrita_rc\n"
-    )
-
-
 def _uri_to_cwd(value: str, kind: ShellKind) -> str | None:
     """Turn the payload of an OSC 7 sequence into a directory path."""
     raw = value
@@ -372,35 +300,113 @@ def strip_marker(
     return "".join(pieces), exit_code, cwd
 
 
+# Keep the interpreter's stdout drained even when a background job is writing.
+# A frame keeps only a bounded preview and, in full mode, a bounded spill copy.
+class _Frame:
+    def __init__(self, limit: int, spill: bool) -> None:
+        self.tag = b"\x1e" + uuid.uuid4().hex.encode() + b";"
+        self.limit = max(1, limit)
+        self.pending = bytearray()
+        self.output = bytearray()
+        self.spill = bytearray() if spill else None
+        self.truncated = False
+        self.done: asyncio.Future[tuple[int | None, str | None]] = (
+            asyncio.get_running_loop().create_future()
+        )
+
+    def _append(self, data: bytes | bytearray) -> None:
+        if self.spill is not None:
+            if len(self.spill) + len(data) <= 8 * 1024 * 1024:
+                self.spill.extend(data)
+            else:
+                self.spill = None
+        self.output.extend(data)
+        if len(self.output) > self.limit:
+            self.truncated = True
+            head = self.limit // 4
+            del self.output[head : len(self.output) - (self.limit - head)]
+
+    def feed(self, chunk: bytes) -> None:
+        if self.done.done():
+            return
+        self.pending.extend(chunk)
+        start = self.pending.find(self.tag)
+        if start == -1:
+            # The tag can straddle two reads.
+            count = max(0, len(self.pending) - len(self.tag) + 1)
+            self._append(self.pending[:count])
+            del self.pending[:count]
+            return
+        self._append(self.pending[:start])
+        del self.pending[:start]
+        end = self.pending.find(b"\x1f", len(self.tag))
+        if end == -1 and len(self.pending) < 65536:
+            return
+        code, _, cwd = self.pending[len(self.tag) : end].partition(b";")
+        if end == -1 or not code.removeprefix(b"-").isdigit() or len(code) > 12:
+            self.done.set_result((None, None))
+        else:
+            self.done.set_result((int(code), cwd.decode("utf-8", "replace")))
+        self.pending.clear()
+
+    def finish(self) -> None:
+        if not self.done.done():
+            self._append(self.pending)
+            self.pending.clear()
+            self.done.set_result((None, None))
+
+
 @dataclass
 class ShellSession:
     kind: ShellKind
     cwd: Path
-    # `bash` / `zsh` / `pwsh`. Defaults to whatever is installed.
     flavour: str = ""
     max_output_bytes: int = DEFAULT_MAX_OUTPUT_BYTES
-    # Configured interpreter path; empty means "whatever is on PATH".
     executable_path: str = ""
-    # Snippet run before every command, e.g. `source ~/.bashrc`.
     init_commands: str = ""
-    # Codec for the process output; UTF-8 unless the shell emits the OEM page.
     output_encoding: str = "utf-8"
-    # WSL distribution name; empty means the default distro.
     wsl_distro: str = ""
-    nonce: str = field(default_factory=lambda: uuid.uuid4().hex[:16])
-    # Stable handle the UI uses to reset or inspect one session.
-    id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
+    session_id: str = ""
+    access_mode: str = "workspace"
+    workspace: Path | None = None
+    name: str = "default"
+    active: bool = False
+    id: str = field(default_factory=lambda: uuid.uuid4().hex)
     started_at: float = field(default_factory=time.time)
-    # Recent runs, newest last; bounded because it is a transcript, not a log.
     runs: list[dict[str, Any]] = field(default_factory=list)
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock, init=False, repr=False)
+    _proc: asyncio.subprocess.Process | None = field(default=None, init=False, repr=False)
+    _reader: asyncio.Task[None] | None = field(default=None, init=False, repr=False)
+    _frame: _Frame | None = field(default=None, init=False, repr=False)
+    _location: str | None = field(default=None, init=False)
+    _closed: bool = field(default=False, init=False)
+
+    def __post_init__(self) -> None:
+        self.workspace = (self.workspace or self.cwd).resolve()
+        self.cwd = self._checked_cwd(self.cwd)
+        try:
+            codecs.lookup(self.output_encoding)
+        except LookupError as exc:
+            raise ShellUnavailable(f"Unknown shell encoding: {self.output_encoding}") from exc
+
+    def _checked_cwd(self, directory: Path) -> Path:
+        assert self.workspace is not None
+        if self.access_mode not in {"workspace", "full"}:
+            raise ShellUnavailable("当前权限不允许使用终端")
+        path = directory.resolve()
+        if self.access_mode != "full" and not path.is_relative_to(self.workspace):
+            raise ShellUnavailable("终端目录必须位于当前工作区内")
+        if not path.is_dir():
+            raise ShellUnavailable(f"终端目录不存在: {path}")
+        return path
 
     @property
-    def state_file(self) -> Path:
-        digest = hashlib.sha1(
-            f"{self.kind}:{self.flavour}:{self.cwd}:{self.executable_path}:{self.wsl_distro}".encode()
-        ).hexdigest()[:12]
-        return state_dir() / f"{self.kind}-{digest}.cwd"
+    def alive(self) -> bool:
+        return self._proc is not None and self._proc.returncode is None and not self._closed
+
+    @property
+    def running(self) -> bool:
+        return self._lock.locked()
 
     def resolved_executable(self) -> str | None:
         """The configured path if it exists, else the shell on `PATH`."""
@@ -413,10 +419,11 @@ class ShellSession:
         # A bare name (`bash`, `pwsh`) is a PATH lookup, not a relative file.
         return shutil.which(configured)
 
-    def _record(self, result: ShellResult) -> None:
+    def _record(self, result: ShellResult, source: Literal["agent", "user"]) -> None:
         self.runs.append(
             {
-                "command": result.command,
+                "source": source,
+                "command": result.command[:8192],
                 "exit_code": result.exit_code,
                 "elapsed_ms": result.elapsed_ms,
                 "cwd": result.cwd,
@@ -440,7 +447,13 @@ class ShellSession:
             "executable": self.resolved_executable() or "",
             "executable_configured": bool(self.executable_path.strip()),
             "encoding": self.output_encoding,
-            "init_commands": self.init_commands,
+            "session_id": self.session_id,
+            "name": self.name,
+            "workspace": str(self.workspace),
+            "access_mode": self.access_mode,
+            "active": self.active,
+            "running": self.running,
+            "alive": self.alive,
             "started_at": self.started_at,
             "runs": len(self.runs),
             "last": last,
@@ -454,40 +467,182 @@ class ShellSession:
             return "native"
         return bash_style_for(self.flavour, self.executable_path)
 
-    def _saved_dir(self) -> str | None:
-        """The directory the previous run ended in, in the shell's own form.
-
-        Kept verbatim: a WSL `cd /tmp` has no Windows equivalent.
-        """
-        try:
-            saved = self.state_file.read_text(encoding="utf-8").strip()
-        except (OSError, ValueError):
-            return None
-        return saved or None
-
-    def launch_dir(self) -> str:
-        """The path handed to the shell's `cd`/`Set-Location`."""
-        saved = self._saved_dir()
-        if saved:
-            if self.kind == "unix" and saved.startswith("/"):
-                return saved
-            if self.kind == "pwsh" and not saved.startswith("/"):
-                return saved
-        # Kind stays "bash"; "wsl" would skip the Windows -> /mnt/... translation.
-        return shell_path("bash", self.cwd, self.path_style)
-
     def display_cwd(self) -> str:
-        """A path a Python caller can reason about."""
-        saved = self._saved_dir()
-        if saved is None:
-            return str(self.cwd)
-        # unix shells report POSIX paths; pwsh reports native ones.
-        return saved if self.kind == "unix" else str(Path(native_path(saved)))
+        return self._location or str(self.cwd)
 
-    async def _spill(self, data: bytes) -> str:
-        path = state_dir() / f"{self.kind}-{uuid.uuid4().hex[:8]}.log"
-        await asyncio.to_thread(path.write_bytes, data)
-        return str(path)
+    @staticmethod
+    def _spill(data: bytearray) -> str:
+        with tempfile.NamedTemporaryFile(dir=state_dir(), suffix=".log", delete=False) as log:
+            log.write(data)
+            return log.name
+
+    def _argv(self) -> list[str]:
+        exe = self.resolved_executable()
+        if not exe:
+            raise ShellUnavailable(f"找不到终端程序: {self.executable_path or self.kind}")
+        if self.kind == "pwsh":
+            # Dot-source each command at the same scope. Read base64 lines so
+            # multiline scripts and non-ASCII input survive Windows code pages.
+            loop = r"""
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$OutputEncoding = [Console]::OutputEncoding
+while ($null -ne ($__amritaLine = [Console]::ReadLine())) {
+  $__amritaTag, $__amritaBody = $__amritaLine.Split(';', 2)
+  $global:LASTEXITCODE = 0
+  try {
+    $__amritaCode = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($__amritaBody))
+    $__amritaRc = 0
+    . ([ScriptBlock]::Create($__amritaCode)) 2>&1 | ForEach-Object {
+      if ($_ -is [System.Management.Automation.ErrorRecord]) { $__amritaRc = 1 }
+      $_
+    } | Out-Default
+    if ($LASTEXITCODE) { $__amritaRc = $LASTEXITCODE }
+  } catch { [Console]::Error.WriteLine($_); $__amritaRc = 1 }
+  [Console]::Out.Write("$([char]30)$__amritaTag;$__amritaRc;$($PWD.Path)$([char]31)")
+  [Console]::Out.Flush()
+}
+"""
+            return [
+                exe,
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-OutputFormat",
+                "Text",
+                "-EncodedCommand",
+                base64.b64encode(loop.encode("utf-16-le")).decode(),
+            ]
+        if Path(exe).name.lower() == "wsl.exe":
+            distro = ["-d", self.wsl_distro] if self.wsl_distro else []
+            return [exe, *distro, "--exec", "bash", "--noprofile", "--norc", "-s"]
+        if self.flavour == "zsh" or Path(exe).stem == "zsh":
+            return [exe, "-f", "-s"]
+        return [exe, "--noprofile", "--norc", "-s"]
+
+    def _packet(self, frame: _Frame, command: str, cwd: Path | None) -> bytes:
+        tag = frame.tag[1:-1].decode()
+        if self.kind == "pwsh":
+            if cwd:
+                command = (
+                    f"Set-Location -ErrorAction Stop -LiteralPath {_ps_quote(str(cwd))}\n{command}"
+                )
+            return tag.encode() + b";" + base64.b64encode(command.encode()) + b"\n"
+        # An eval with stdin disconnected prevents `cat`, `read` etc. from
+        # consuming the next control packet. No subshell: functions, exports,
+        # shell options and cwd remain available on the next invocation.
+        body = f"builtin eval -- {_sh_quote(command)} </dev/null"
+        if cwd:
+            directory = shell_path("bash", cwd, self.path_style)
+            body = f"builtin cd -- {_sh_quote(directory)} && {body}"
+        return (f'{body}; builtin printf \'\\036{tag};%s;%s\\037\' "$?" "$PWD"\n').encode()
+
+    async def _drain(self, pipe: asyncio.StreamReader) -> None:
+        try:
+            while chunk := await pipe.read(65536):
+                if self._frame:
+                    self._frame.feed(chunk)
+        finally:
+            if self._frame:
+                self._frame.finish()
+
+    async def _exchange(
+        self, command: str, cwd: Path | None, frame: _Frame
+    ) -> tuple[int | None, str | None]:
+        proc = self._proc
+        assert proc is not None and proc.stdin is not None
+        self._frame = frame
+        try:
+            proc.stdin.write(self._packet(frame, command, cwd))
+            await proc.stdin.drain()
+            return await asyncio.shield(frame.done)
+        except (BrokenPipeError, ConnectionResetError):
+            return None, None
+        finally:
+            self._frame = None
+            frame.finish()
+
+    async def _dispose(self) -> None:
+        proc, reader = self._proc, self._reader
+        self._proc = self._reader = None
+        self._location = None
+        if proc is None:
+            return
+        _terminate(proc)
+        if proc.stdin:
+            proc.stdin.close()
+        # Continue draining until EOF even if the shell itself has already
+        # exited. A child may hold its stdout open briefly during teardown.
+        try:
+            await asyncio.wait_for(
+                asyncio.gather(proc.wait(), *([reader] if reader else [])), timeout=2
+            )
+        except asyncio.TimeoutError:
+            # A detached grandchild may outlive a full-access terminal.
+            # StreamReader lacks a public close method on Python 3.10.
+            transport = getattr(proc.stdout, "_transport", None)
+            if transport:
+                transport.close()
+
+    async def close(self) -> None:
+        self._closed = True
+        if self._frame:
+            self._frame.finish()
+        if self._proc:
+            _terminate(self._proc)
+        async with self._lock:
+            await self._dispose()
+
+    async def _start(self, extra_env: dict[str, str] | None = None) -> None:
+        if self._closed:
+            raise ShellUnavailable("终端已关闭")
+        if self.alive:
+            return
+        await self._dispose()
+        assert self.workspace is not None
+        env = {**os.environ, **(extra_env or {})}
+        try:
+            argv, env = sandbox_command(
+                self._argv(), self.cwd, self.workspace, self.access_mode, env
+            )
+            with sandbox_identity(argv, self.access_mode, self.kind) as options:
+                self._proc = await asyncio.create_subprocess_exec(
+                    *argv,
+                    stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.STDOUT,
+                    cwd=self.cwd,
+                    env=env,
+                    start_new_session=os.name != "nt",
+                    close_fds=True,
+                    pass_fds=options.get("pass_fds", ()),
+                )
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise ShellUnavailable(f"无法启动终端: {exc}") from exc
+        assert self._proc.stdout is not None
+        self._reader = asyncio.create_task(self._drain(self._proc.stdout))
+        self.started_at = time.time()
+        try:
+            if self._closed:
+                raise ShellUnavailable("终端已关闭")
+            init = "set -o pipefail" if self.kind == "unix" else "$null"
+            if self.init_commands.strip():
+                init += "\n" + self.init_commands
+            ready = _Frame(4096, False)
+            code, self._location = await asyncio.wait_for(self._exchange(init, self.cwd, ready), 15)
+            if code is None:
+                raise ShellUnavailable(
+                    "终端或沙箱启动失败: " + ready.output.decode("utf-8", "replace")
+                )
+        except BaseException:
+            await self._dispose()
+            raise
+
+    async def start(self) -> None:
+        async with self._lock:
+            try:
+                await self._start()
+            except asyncio.TimeoutError as exc:
+                raise ShellUnavailable("终端初始化超时") from exc
 
     async def run(
         self,
@@ -495,164 +650,81 @@ class ShellSession:
         *,
         timeout: float = DEFAULT_TIMEOUT,
         extra_env: dict[str, str] | None = None,
+        cwd: Path | None = None,
+        source: Literal["agent", "user"] = "agent",
     ) -> ShellResult:
-        exe = self.resolved_executable()
-        if exe is None:
-            raise ShellUnavailable(
-                f"{self.executable_path.strip() or self.kind} was not found; "
-                "check 「可执行文件」 in the shell plugin settings "
-                "(on Windows, /bin/bash only exists inside WSL)"
-            )
-
-        started = time.monotonic()
+        if "\x00" in command:
+            raise ShellUnavailable("命令不能包含 NUL 字符")
+        if cwd is not None:
+            cwd = self._checked_cwd(cwd)
         async with self._lock:
-            start_dir = self.launch_dir()
-            if self.kind == "pwsh":
-                await asyncio.to_thread(Path(start_dir).mkdir, parents=True, exist_ok=True)
-            self.cwd.mkdir(parents=True, exist_ok=True)
-            script_dir = Path(tempfile.mkdtemp(prefix="amrita-sh-"))
-            state = self.state_file
-
-            if self.kind == "unix":
-                script_path = script_dir / "run.sh"
-                # Bytes, not text: Windows text mode would append CRLF.
-                script_path.write_bytes(
-                    _bash_script(
-                        command,
-                        start_dir,
-                        state,
-                        self.nonce,
-                        self.init_commands,
-                        self.path_style,
-                    ).encode("utf-8")
-                )
-                script_arg = shell_path("bash", script_path, self.path_style)
-                if Path(exe).name.lower() == "wsl.exe":
-                    # `wsl.exe` needs `--exec` and the script path in WSL form.
-                    argv = [exe]
-                    if self.wsl_distro.strip():
-                        argv += ["-d", self.wsl_distro.strip()]
-                    argv += ["--exec", "bash", "--noprofile", "--norc", script_arg]
-                elif _is_wsl_launcher(exe):
-                    argv = [exe, "--noprofile", "--norc", script_arg]
-                else:
-                    argv = [exe, "--noprofile", "--norc", script_arg]
-            else:
-                script_path = script_dir / "run.ps1"
-                script_path.write_text(
-                    _pwsh_script(
-                        command,
-                        start_dir,
-                        state,
-                        self.nonce,
-                        self.init_commands,
-                        self.output_encoding,
-                    ),
-                    encoding="utf-8-sig",
-                )
-                argv = [
-                    exe,
-                    "-NoLogo",
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-File",
-                    str(script_path),
-                ]
-
-            env = os.environ.copy()
-            env.update(extra_env or {})
-            # `None` waits forever; the caller's own cap is what bounds a run.
-            limit = None if timeout <= 0 else max(1.0, timeout)
-
-            # The process cwd stays native; only the script text uses the shell's form.
-            native_cwd = str(self.cwd)
-            try:
-                proc = await asyncio.create_subprocess_exec(
-                    *argv,
-                    stdin=asyncio.subprocess.DEVNULL,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.STDOUT,
-                    cwd=native_cwd,
-                    env=env,
-                    # Start a new session so cancellation can terminate the command tree.
-                    start_new_session=os.name != "nt",
-                )
-            except OSError as exc:
-                shutil.rmtree(script_dir, ignore_errors=True)
-                return ShellResult(
-                    shell=self.kind,
-                    command=command,
-                    output="",
-                    exit_code=None,
-                    cwd=str(self.cwd),
-                    elapsed_ms=int((time.monotonic() - started) * 1000),
-                    error=f"cannot start {self.kind}: {exc}",
-                )
-
+            start = time.monotonic()
+            frame = _Frame(self.max_output_bytes, self.access_mode == "full")
             timed_out = False
+            code = None
             try:
-                raw, _ = await asyncio.wait_for(proc.communicate(), limit)
+                await self._start(extra_env)
+                code, location = await asyncio.wait_for(
+                    self._exchange(command, cwd, frame), timeout if timeout > 0 else None
+                )
+                if code is None:
+                    await self._dispose()
+                elif location:
+                    self._location = location
             except asyncio.TimeoutError:
                 timed_out = True
-                _terminate(proc)
-                raw, _ = await proc.communicate()
+                await self._dispose()
             except asyncio.CancelledError:
-                # Stop the process on cancellation, then propagate the cancellation.
-                _terminate(proc)
+                await self._dispose()
                 raise
-            finally:
-                shutil.rmtree(script_dir, ignore_errors=True)
-
-            elapsed_ms = int((time.monotonic() - started) * 1000)
-            text, marker_code, reported_cwd = strip_marker(
-                raw.decode(self.output_encoding, "replace"), self.nonce, self.kind
-            )
-            if reported_cwd:
-                # Trust what the shell reported over a state file a crash may have missed.
-                try:
-                    self.state_file.write_text(reported_cwd, encoding="utf-8")
-                except OSError:
-                    pass
-            # Killed process: no marker means no exit code, so do not invent one.
-            exit_code = (
-                None if timed_out else (marker_code if marker_code is not None else proc.returncode)
-            )
-
-            data = text.encode("utf-8", "replace")
-            truncated = len(data) > self.max_output_bytes
-            spilled: str | None = None
-            if truncated:
-                spilled = await self._spill(data)
-                head = data[: self.max_output_bytes // 4]
-                tail = data[-(self.max_output_bytes * 3 // 4) :]
-                data = head + b"\n... [truncated] ...\n" + tail
-
+            data = frame.output
+            spilled = None
+            if frame.truncated:
+                head = frame.limit // 4
+                data[head:head] = b"\n... [truncated] ...\n"
+                if frame.spill is not None:
+                    try:
+                        spilled = await asyncio.to_thread(self._spill, frame.spill)
+                    except OSError:
+                        # Losing the optional spill must not turn a completed
+                        # command into a failure that the agent might retry.
+                        pass
             result = ShellResult(
                 shell=self.kind,
                 command=command,
-                output=data.decode("utf-8", "replace"),
-                exit_code=exit_code,
+                output=data.decode(self.output_encoding, "replace"),
+                exit_code=code,
                 cwd=self.display_cwd(),
-                elapsed_ms=elapsed_ms,
-                truncated=truncated,
+                elapsed_ms=int((time.monotonic() - start) * 1000),
+                truncated=frame.truncated,
                 spilled=spilled,
                 timed_out=timed_out,
-                error=f"timed out after {limit:.0f}s" if timed_out else None,
+                error=f"timed out after {timeout:g}s"
+                if timed_out
+                else ("终端已退出；下次命令将重新启动" if code is None else None),
             )
-            self._record(result)
+            self._record(result, source)
             return result
 
 
 class ShellManager:
-    """One logical session per `(kind, flavour, cwd, executable, distro)`.
-
-    The directory survives while the process does not: every run is a fresh
-    interpreter that starts where the previous one finished.
-    """
+    """Separate active terminal per conversation, root, mode and shell family."""
 
     def __init__(self) -> None:
-        self._sessions: dict[tuple[str, str, str, str, str], ShellSession] = {}
+        self._sessions: dict[str, ShellSession] = {}
         self._lock = asyncio.Lock()
+
+    def _group(
+        self, session_id: str, workspace: Path, mode: str, kind: ShellKind
+    ) -> list[ShellSession]:
+        return [
+            s
+            for s in self.sessions()
+            if s.session_id == session_id
+            and s.workspace == workspace
+            and s.access_mode == mode
+            and s.kind == kind
+        ]
 
     async def get(
         self,
@@ -663,28 +735,66 @@ class ShellManager:
         flavour: str = "",
         encoding: str = "utf-8",
         wsl_distro: str = "",
+        *,
+        session_id: str = "",
+        access_mode: str = "workspace",
+        workspace: Path | None = None,
+        name: str | None = None,
     ) -> ShellSession:
-        resolved_flavour = flavour or detect_flavour(kind)
-        distro = wsl_distro.strip()
-        key = (kind, resolved_flavour, str(cwd), executable_path.strip(), distro)
+        root = (workspace or cwd).resolve()
+        if name is not None and (not name.strip() or len(name) > 64 or not name.isprintable()):
+            raise ShellUnavailable("终端名称应为 1 至 64 个可打印字符")
+        flavour = flavour or detect_flavour(kind)
         async with self._lock:
-            session = self._sessions.get(key)
-            if session is None:
-                session = ShellSession(
-                    kind=kind,
-                    cwd=cwd,
-                    flavour=resolved_flavour,
-                    executable_path=executable_path,
-                    init_commands=init_commands,
-                    output_encoding=encoding,
-                    wsl_distro=distro,
-                )
-                self._sessions[key] = session
-            else:
-                # Config edits apply live, so the profile is re-read per call.
-                session.init_commands = init_commands
-                session.output_encoding = encoding
+            group = self._group(session_id, root, access_mode, kind)
+            label = name.strip() if name else next((s.name for s in group if s.active), "default")
+            existing = next((s for s in group if s.name == label), None)
+            if existing and (
+                existing.executable_path,
+                existing.init_commands,
+                existing.flavour,
+                existing.output_encoding,
+                existing.wsl_distro,
+            ) == (executable_path, init_commands, flavour, encoding, wsl_distro.strip()):
+                existing._checked_cwd(cwd)
+                return existing
+            if not existing and (
+                len(self._sessions) >= 128 or len(self.sessions(session_id)) >= 16
+            ):
+                raise ShellUnavailable("终端数量已达上限，请先关闭不用的终端")
+            session = ShellSession(
+                kind=kind,
+                cwd=cwd,
+                workspace=root,
+                session_id=session_id,
+                name=label,
+                access_mode=access_mode,
+                flavour=flavour,
+                executable_path=executable_path,
+                init_commands=init_commands,
+                output_encoding=encoding,
+                wsl_distro=wsl_distro.strip(),
+                active=existing.active if existing else not group,
+            )
+            if existing:
+                del self._sessions[existing.id]
+                await existing.close()
+            self._sessions[session.id] = session
             return session
+
+    def by_id(self, id: str, session_id: str) -> ShellSession | None:
+        item = self._sessions.get(id)
+        return item if item and item.session_id == session_id else None
+
+    async def select(self, id: str, session_id: str, access_mode: str, workspace: Path) -> bool:
+        root = await asyncio.to_thread(workspace.resolve)
+        async with self._lock:
+            item = self.by_id(id, session_id)
+            if not item or item.access_mode != access_mode or item.workspace != root:
+                return False
+            for sibling in self._group(session_id, root, access_mode, item.kind):
+                sibling.active = sibling is item
+            return True
 
     async def reset(
         self,
@@ -693,61 +803,55 @@ class ShellManager:
         executable_path: str = "",
         flavour: str = "",
         wsl_distro: str = "",
+        *,
+        session_id: str = "",
+        access_mode: str = "workspace",
     ) -> None:
-        resolved_flavour = flavour or detect_flavour(kind)
-        async with self._lock:
-            session = self._sessions.pop(
-                (kind, resolved_flavour, str(cwd), executable_path.strip(), wsl_distro.strip()),
-                None,
-            )
-        if session is not None:
-            session.state_file.unlink(missing_ok=True)
+        root = await asyncio.to_thread(cwd.resolve)
+        for session in self._group(session_id, root, access_mode, kind):
+            if (
+                session.active
+                and session.flavour == (flavour or detect_flavour(kind))
+                and session.executable_path == executable_path
+                and session.wsl_distro == wsl_distro.strip()
+            ):
+                await self.reset_id(session.id, session_id)
+                return
 
-    async def reset_id(self, session_id: str) -> bool:
-        """Forget one session by its public id (the UI's "断开" button)."""
+    async def reset_id(self, id: str, session_id: str) -> bool:
         async with self._lock:
-            for key, session in list(self._sessions.items()):
-                if session.id == session_id:
-                    self._sessions.pop(key, None)
-                    session.state_file.unlink(missing_ok=True)
-                    return True
-        return False
+            item = self.by_id(id, session_id)
+            if not item:
+                return False
+            del self._sessions[id]
+            if item.active:
+                assert item.workspace is not None
+                group = self._group(session_id, item.workspace, item.access_mode, item.kind)
+                if group:
+                    group[0].active = True
+        await item.close()
+        return True
+
+    async def close_session(self, session_id: str) -> None:
+        async with self._lock:
+            items = self.sessions(session_id)
+            for item in items:
+                del self._sessions[item.id]
+        await asyncio.gather(*(item.close() for item in items))
 
     async def shutdown(self) -> None:
         async with self._lock:
+            items = self.sessions()
             self._sessions.clear()
+        await asyncio.gather(*(item.close() for item in items))
 
-    def sessions(self) -> list[ShellSession]:
-        return list(self._sessions.values())
+    def sessions(self, session_id: str | None = None) -> list[ShellSession]:
+        return [
+            s for s in self._sessions.values() if session_id is None or s.session_id == session_id
+        ]
 
-    def describe(self) -> list[dict[str, Any]]:
-        return [session.report() for session in self._sessions.values()]
+    def describe(self, session_id: str) -> list[dict[str, Any]]:
+        return [session.report() for session in self.sessions(session_id)]
 
 
 SHELLS = ShellManager()
-
-
-__all__ = [
-    "ALL_FLAVOURS",
-    "DEFAULT_MAX_OUTPUT_BYTES",
-    "DEFAULT_TIMEOUT",
-    "MAX_TIMEOUT",
-    "SHELLS",
-    "UNIX_FLAVOURS",
-    "ShellFlavour",
-    "ShellKind",
-    "ShellManager",
-    "ShellResult",
-    "ShellSession",
-    "ShellUnavailable",
-    "available_flavours",
-    "available_shells",
-    "detect_flavour",
-    "detect_kind",
-    "executable",
-    "is_utf8",
-    "state_dir",
-    "strip_marker",
-    "wsl_available",
-    "wsl_distros",
-]

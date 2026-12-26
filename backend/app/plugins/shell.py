@@ -25,7 +25,7 @@ from amrita_sense.logging import logger
 from pydantic import BaseModel, Field, field_validator
 
 from app.capabilities.permissions import command_allowed_for_mode
-from app.core.workspaces import resolve_workspace
+from app.core.workspaces import tool_workspace
 from app.plugins import PluginContext, PluginRuntime, ToolSource, load_config
 from app.runtime.audit import BROKER
 from app.runtime.stream_hub import HUB
@@ -60,7 +60,7 @@ class ShellConfig(BaseModel):
         ge=4,
         le=2048,
         title="输出上限（KiB）",
-        description="单次命令回传给模型的最大输出；超出部分写入文件并只给头尾。",
+        description="超出上限时只返回头尾。仅完全权限下保存额外的输出日志。",
     )
     default_timeout: float = Field(
         default=DEFAULT_TIMEOUT,
@@ -77,7 +77,7 @@ class ShellConfig(BaseModel):
     allow_outside_workspace: bool = Field(
         default=False,
         title="允许越过工作区",
-        description="关闭时 cwd 必须位于当前工作区内；开启后不做路径限制。",
+        description="仅完全权限下允许显式指定工作区外的 cwd。工作区模式始终使用系统沙箱。",
     )
     executable: str = Field(
         default="",
@@ -91,8 +91,7 @@ class ShellConfig(BaseModel):
         default="",
         title="初始化脚本",
         description=(
-            "每次执行命令前先跑这一段，用来加载 shell 配置，例如 "
-            "source ~/.bashrc 或 . $PROFILE。注意它会在每次调用里重跑一遍。"
+            "每个终端进程启动时执行一次，用来加载 shell 配置。工作区模式下使用隔离的 HOME。"
         ),
     )
     encoding: str = Field(
@@ -139,7 +138,7 @@ class ShellConfig(BaseModel):
         return value
 
 
-# Same vocabulary as the read-only guard, so "what counts as a write" has one definition.
+# Approval hints only. Permissions are enforced independently of the audit decision.
 _WRITE_HINTS = (
     "rm",
     "rmdir",
@@ -223,7 +222,7 @@ def _schema(name: str, description: str, properties: dict[str, Any], required: l
 
 def _workspace_root(context: Any) -> Path:
     raw = getattr(getattr(context, "settings", None), "active_workspace", None)
-    return resolve_workspace(raw)
+    return tool_workspace(raw)
 
 
 def _resolve_target(root: Path, requested: str | None) -> Path:
@@ -333,6 +332,38 @@ async def _audit(
     return decision.command, None
 
 
+async def terminal_for(
+    kind: ShellKind,
+    root: Path,
+    session_id: str,
+    mode: str,
+    *,
+    name: str | None = None,
+    config: ShellConfig | None = None,
+) -> ShellSession:
+    if not session_id or mode not in {"workspace", "full"}:
+        raise ShellUnavailable("无有效会话或权限，无法启动终端")
+    if config is None:
+        loaded = await load_config(f"shell-{kind}", UnixConfig if kind == "unix" else ShellConfig)
+        assert isinstance(loaded, ShellConfig)
+        config = loaded
+    session = await SHELLS.get(
+        kind,
+        root,
+        config.executable,
+        config.init_commands,
+        _flavour_for(kind, config),
+        config.encoding,
+        str(getattr(config, "wsl_distro", "") or ""),
+        session_id=session_id,
+        access_mode=mode,
+        workspace=root,
+        name=name,
+    )
+    session.max_output_bytes = config.max_output_kb * 1024
+    return session
+
+
 def _tool_pair(kind: ShellKind, plugin_name: str) -> list[ToolData]:
     label = "PowerShell" if kind == "pwsh" else "Unix shell"
     prefix = "pwsh" if kind == "pwsh" else "unix"
@@ -340,8 +371,8 @@ def _tool_pair(kind: ShellKind, plugin_name: str) -> list[ToolData]:
     status_name = f"{prefix}_status"
 
     run_hint = (
-        f"Run a command in {label}. The working directory survives between "
-        "calls, so `cd` here is visible to the next call."
+        f"Run a command in the active persistent {label} terminal. Working directory, "
+        "variables and functions survive between calls. Omit cwd to keep the current directory."
     )
     if kind == "unix" and os.name == "nt":
         run_hint += (
@@ -353,15 +384,18 @@ def _tool_pair(kind: ShellKind, plugin_name: str) -> list[ToolData]:
     async def run(ctx: Any) -> str:
         config = await load_config(plugin_name, UnixConfig if kind == "unix" else ShellConfig)
         assert isinstance(config, ShellConfig)
-        mode = str(getattr(ctx, "access_mode", None) or "workspace")
-        if mode == "readonly":
+        mode = str(getattr(ctx, "access_mode", None) or "readonly")
+        if mode not in {"workspace", "full"}:
             # Normally filtered out of the pool; this catches an alias or an in-flight run.
             return (
                 "error: the shell is unavailable in read-only mode "
                 "(只读模式不提供 shell). Switch the access mode to "
                 "「工作区内修改」 or 「完全权限」 to run commands."
             )
-        root = _workspace_root(ctx)
+        try:
+            root = _workspace_root(ctx)
+        except ValueError as exc:
+            return f"error: {exc}"
         data = ctx.data
         command = str(data.get(_COMMAND_ARG) or "").strip()
         if not command:
@@ -370,7 +404,7 @@ def _tool_pair(kind: ShellKind, plugin_name: str) -> list[ToolData]:
         if refusal:
             return f"error: {refusal}"
         try:
-            if config.allow_outside_workspace:
+            if mode == "full" and config.allow_outside_workspace:
                 target = _workspace_root(ctx)
                 if data.get(_CWD_ARG):
                     target = (target / str(data[_CWD_ARG])).expanduser().resolve()
@@ -390,23 +424,21 @@ def _tool_pair(kind: ShellKind, plugin_name: str) -> list[ToolData]:
         if timeout > 0 and config.max_timeout > 0:
             timeout = min(timeout, config.max_timeout)
 
-        session = await SHELLS.get(
-            kind,
-            target,
-            config.executable,
-            config.init_commands,
-            _flavour_for(kind, config),
-            config.encoding,
-            str(getattr(config, "wsl_distro", "") or ""),
-        )
-        session.max_output_bytes = config.max_output_kb * 1024
+        try:
+            session = await terminal_for(
+                kind, root, getattr(ctx, "session_id", ""), mode, config=config
+            )
+        except ShellUnavailable as exc:
+            return f"error: {exc}"
 
         command, rejection = await _audit(ctx, session, command, config)
         if rejection:
             return f"error: {rejection}"
 
         try:
-            result = await session.run(command, timeout=timeout)
+            result = await session.run(
+                command, timeout=timeout, cwd=target if data.get(_CWD_ARG) else None
+            )
         except ShellUnavailable as exc:
             return f"error: {exc}"
         return result.as_text()
@@ -415,7 +447,16 @@ def _tool_pair(kind: ShellKind, plugin_name: str) -> list[ToolData]:
         config = await load_config(plugin_name, UnixConfig if kind == "unix" else ShellConfig)
         assert isinstance(config, ShellConfig)
         root = _workspace_root(ctx)
-        sessions = [item for item in SHELLS.describe() if item["shell"] == kind]
+        mode = getattr(ctx, "access_mode", "readonly")
+        if mode not in {"workspace", "full"} or not getattr(ctx, "session_id", None):
+            return "error: shell unavailable"
+        sessions = [
+            item
+            for item in SHELLS.describe(ctx.session_id)
+            if item["shell"] == kind
+            and item["workspace"] == str(root)
+            and item["access_mode"] == mode
+        ]
         configured = config.executable.strip()
         # A configured path only counts as installed if it exists.
         installed = (
@@ -434,7 +475,7 @@ def _tool_pair(kind: ShellKind, plugin_name: str) -> list[ToolData]:
             f"installed: {'yes' if installed else 'no'}",
             f"flavours_available: {', '.join(available_flavours()) or 'none'}",
             f"workspace: {root}",
-            f"workspace_guard: {'off' if config.allow_outside_workspace else 'on'}",
+            f"access_mode: {mode}",
             f"audit: {config.audit}",
             f"encoding: {config.encoding}",
             f"timeout: {default_text} (cap {cap_text})",
@@ -450,13 +491,17 @@ def _tool_pair(kind: ShellKind, plugin_name: str) -> list[ToolData]:
             lines.append(f"always_ask_rules: {len(_split_rules(config.always_ask))}")
         if sessions:
             lines.append("sessions:")
-            lines.extend(f"- {item['cwd']} ({item['runs']} runs)" for item in sessions)
+            lines.extend(
+                f"- {item['name']} {'[active]' if item['active'] else ''}: {item['cwd']} ({item['runs']} runs)"
+                for item in sessions
+            )
         else:
             lines.append("sessions: none started yet")
         return "\n".join(lines)
 
     return [
         ToolData(
+            concurrency_safe=False,
             data=_schema(
                 run_name,
                 run_hint + " Use it for building, testing and inspecting the workspace.",
@@ -509,7 +554,7 @@ async def pwsh_plugin(ctx: PluginContext):
     ctx.tool(
         ToolSource(
             name="pwsh",
-            description="保目录持久化的 PowerShell",
+            description="常驻 PowerShell 终端",
             build=_build("pwsh", "shell-pwsh"),
         )
     )

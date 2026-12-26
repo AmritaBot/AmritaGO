@@ -7,7 +7,6 @@ so a preset can narrow a request but never widen it.
 
 from __future__ import annotations
 
-import re
 from typing import Literal
 
 AccessMode = Literal["readonly", "workspace", "full"]
@@ -21,100 +20,28 @@ LABELS: dict[str, str] = {
     "full": "完全权限",
 }
 
-# Tools that cannot change anything; everything else is a writer.
-_READ_ONLY_TOOL_PREFIXES = (
-    "read_",
-    "list_",
-    "get_",
-    "search_",
-    "show_",
-    "describe_",
-    "grep_",
-    "find_",
-    "skill_",
-)
-
-# Dual-use tools: harmless call, the argument decides.
-_READ_ONLY_TOOL_SUFFIXES = ("_status", "_info", "_read", "_list", "_search")
-
-# Families a read-only run does not get: a name check cannot keep a shell honest.
 SHELL_TOOL_PREFIXES = ("pwsh_", "unix_", "bash_", "shell_", "powershell_")
 
-# Vouched-for tools: progress messages, session-scoped memory and todos.
-_READ_ONLY_TOOL_NAMES = frozenset(
-    {
-        "processing_message",
-        "memory_write",
-        "memory_read",
-        "memory_list",
-        "memory_delete",
-        "todo_write",
-        "todo_update",
-    }
-)
-
-# Commands a read-only shell still refuses, matched as word sequences.
-_WRITE_COMMANDS: tuple[tuple[str, ...], ...] = (
-    ("rm",),
-    ("rmdir",),
-    ("mv",),
-    ("cp",),
-    ("mkdir",),
-    ("touch",),
-    ("chmod",),
-    ("chown",),
-    ("dd",),
-    ("tee",),
-    ("truncate",),
-    ("ln",),
-    ("rsync",),
-    ("git", "add"),
-    ("git", "commit"),
-    ("git", "push"),
-    ("git", "checkout"),
-    ("git", "reset"),
-    ("git", "clean"),
-    ("git", "apply"),
-    ("git", "merge"),
-    ("git", "rebase"),
-    ("git", "stash"),
-    ("git", "restore"),
-    ("git", "rm"),
-    ("npm", "install"),
-    ("pnpm", "install"),
-    ("yarn", "add"),
-    ("bun", "add"),
-    ("pip", "install"),
-    ("uv", "add"),
-    ("cargo", "add"),
-    ("go", "get"),
-    ("apt",),
-    ("apt-get",),
-    ("brew",),
-    ("winget",),
-    ("choco",),
-    ("set-content",),
-    ("add-content",),
-    ("out-file",),
-    ("new-item",),
-    ("remove-item",),
-    ("move-item",),
-    ("copy-item",),
-    ("set-itemproperty",),
-    ("rename-item",),
-    ("clear-content",),
-    ("invoke-expression",),
-)
-
-# Pre-compiled because this runs on every shell call.
-_WRITE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
-    (re.compile(r"\b" + r"\s+".join(words) + r"\b", re.IGNORECASE), " ".join(words))
-    for words in _WRITE_COMMANDS
-)
+# Names supplied by an external plugin or MCP server are not evidence of safety.
+# Memory and todos are application-owned session records, not project files.
+_READERS = {
+    "core": {"processing_message"},
+    "files": {"file_read", "file_list", "file_search"},
+    "memory": {"memory_read", "memory_list", "memory_write", "memory_delete"},
+    "todos": {"todo_write", "todo_update"},
+    "subagents": {"spawn_agent", "list_agents", "send_message", "wait_agent", "close_agent"},
+}
+_WORKSPACE = {
+    "files": {"file_write"},
+    "unix": {"unix_run", "unix_status"},
+    "pwsh": {"pwsh_run", "pwsh_status"},
+}
 
 
 def normalize(mode: str | None) -> str:
-    return mode if mode in ACCESS_MODES else "workspace"
+    if mode is None:
+        return "workspace"
+    return mode if mode in ACCESS_MODES else "readonly"
 
 
 def narrow(declared: list[str] | None, requested: str | None) -> str:
@@ -137,50 +64,28 @@ def is_shell_tool(tool_name: str) -> bool:
     return tool_name.lower().startswith(SHELL_TOOL_PREFIXES)
 
 
-def tool_allowed_for_mode(tool_name: str, mode: str) -> bool:
-    """Whether a read-only run may call this tool at all.
-
-    Deny-by-default. Two rules apply:
-
-    * the shell family is refused outright — see :data:`SHELL_TOOL_PREFIXES`;
-    * everything else is kept only if its name identifies it as a reader.
-
-    The tool is then *absent* from the pool, so the model never sees a tool it
-    is not allowed to use, which is the whole point: a refusal the model has to
-    discover by calling costs a round trip and teaches it to retry.
-    """
-    if mode != "readonly":
+def tool_allowed_for_mode(tool_name: str, mode: str, source: str | None = None) -> bool:
+    """Only vetted built-in tools may run without full access."""
+    if mode == "full":
         return True
-    lowered = tool_name.lower()
-    if is_shell_tool(lowered):
+    if mode not in {"readonly", "workspace"}:
         return False
-    if lowered in _READ_ONLY_TOOL_NAMES:
-        return True
-    if any(lowered.startswith(prefix) for prefix in _READ_ONLY_TOOL_PREFIXES):
-        return True
-    return any(lowered.endswith(suffix) for suffix in _READ_ONLY_TOOL_SUFFIXES)
+    # Skill invocation reads a text template, not the separate script executor.
+    if source == "skills":
+        return not is_shell_tool(tool_name)
+    for group in [_READERS, _WORKSPACE] if mode == "workspace" else [_READERS]:
+        if source is None:
+            if any(tool_name in names for names in group.values()):
+                return True
+        elif tool_name in group.get(source, set()):
+            return True
+    return False
 
 
 def command_allowed_for_mode(command: str, mode: str) -> str | None:
-    """Return a rejection reason when `command` writes, else `None`.
-
-    Kept even though a read-only run no longer gets a shell: plugins can declare
-    their own command-running tools, and defence in depth costs one call.
-
-    This is a guard rail, not a sandbox: a determined caller can obfuscate a
-    write. The point is that an accidental `rm -rf` in a read-only preset is
-    refused loudly rather than executed.
-    """
-    if mode != "readonly":
-        return None
-    for pattern, label in _WRITE_PATTERNS:
-        if pattern.search(command):
-            return (
-                f"read-only mode refuses a command containing '{label}'; "
-                "pick a write-enabled agent preset to run it"
-            )
-    if ">" in command:
-        return "read-only mode refuses output redirection"
+    """No shell syntax is intrinsically read-only. Workspace runs require OS isolation."""
+    if mode not in {"workspace", "full"}:
+        return "read-only or unknown access mode refuses shell execution"
     return None
 
 
