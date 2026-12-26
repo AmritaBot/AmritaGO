@@ -73,6 +73,8 @@ class HistoryEntry(BaseModel):
     # Step boundaries let the UI fold narration and show the final answer.
     sections: list[dict[str, Any]] = Field(default_factory=list)
     error: str | None = None
+    # The turn failed because the model returned nothing; the bubble offers a retry.
+    empty_response: bool = False
     usage: TurnUsage | None = None
     steps: int = 0
     tool_calls: int = 0
@@ -82,6 +84,9 @@ class HistoryEntry(BaseModel):
     attachments: list[dict[str, Any]] = Field(default_factory=list)
     # Prompt index an edit rolls back to; `None` on entries predating the field.
     context_start: int | None = None
+    # Original run configuration, used to cap retries after a reconnect.
+    access: str | None = None
+    model_key: str | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -363,22 +368,41 @@ async def branch_session(
         index = position + 1
     keep = entries if index is None else entries[: max(0, index)]
 
+    from app.runtime.attachments import build_user_content
+    from app.runtime.references import copy_snapshot
+
+    branch_id = uuid.uuid4().hex
+    for entry in keep:
+        for i, item in enumerate(entry.attachments):
+            if item.get("kind") in ("file", "session"):
+                entry.attachments[i] = await asyncio.to_thread(copy_snapshot, item, branch_id)
+
     memory = await load_context(session_id)
     if index is not None:
         rebuilt: list[Any] = []
         for entry in keep:
-            if entry.role not in {"user", "assistant"} or not entry.content.strip():
+            if entry.role not in {"user", "assistant"} or not (
+                entry.content.strip() or entry.attachments
+            ):
                 continue
             # Exclude UI-only commands when rebuilding a branch's model context.
             if entry.workflow == "command":
                 continue
             role: Literal["user", "assistant"] = "user" if entry.role == "user" else "assistant"
-            rebuilt.append(Message(role=role, content=entry.content))
+            if role == "user":
+                entry.context_start = len(rebuilt)
+                rebuilt.append(
+                    Message(
+                        role="user", content=build_user_content(entry.content, entry.attachments)
+                    )
+                )
+            else:
+                rebuilt.append(Message(role=role, content=entry.content))
         memory.messages = rebuilt
 
     label = title or f"{source.title} · 分支"
     meta = SessionMeta(
-        id=uuid.uuid4().hex,
+        id=branch_id,
         title=label,
         preset=source.preset,
         agent=source.agent,
@@ -418,6 +442,8 @@ async def clear_session(session_id: str) -> bool:
     await save_context(session_id, MemoryModel())
     # The plan belongs to the history being cleared, so the scratch directory goes too.
     await asyncio.to_thread(session_memory.clear, session_id)
+    await asyncio.to_thread(shutil.rmtree, _session_dir(meta.id) / "references", True)
+    (_session_dir(meta.id) / "changes.json").unlink(missing_ok=True)
     for path in (history_path(session_id), usage_path(session_id)):
         if path.exists():
             path.unlink()
@@ -428,14 +454,60 @@ async def clear_session(session_id: str) -> bool:
     return True
 
 
+def _blank_content(content: Any) -> bool:
+    """Whether a message content carries no text at all."""
+    if content is None:
+        return True
+    if isinstance(content, str):
+        return not content.strip()
+    if isinstance(content, list):
+        for part in content:
+            text = getattr(part, "text", None)
+            if text is None and isinstance(part, Mapping):
+                text = part.get("text")
+            if isinstance(text, str) and text.strip():
+                return False
+        return True
+    return not str(content).strip()
+
+
+def prune_empty_assistants(messages: list[Any]) -> list[Any]:
+    """Drop assistant turns that said nothing and called nothing.
+
+    A model that answers with silence still gets a message committed to the
+    context. Replayed next turn it reads as the model having replied with
+    nothing: providers reject an empty assistant turn, and every one of them
+    treats it as a stall. The transcript keeps the failure notice — that is
+    what the user retries from — but the model context must not keep the blank
+    turn, so it is dropped every time the context is built.
+    """
+    return [
+        message
+        for message in messages
+        if not (
+            getattr(message, "role", None) == "assistant"
+            and not getattr(message, "tool_calls", None)
+            and _blank_content(getattr(message, "content", None))
+        )
+    ]
+
+
 async def load_context(session_id: str) -> MemoryModel:
     raw = await read_json(context_path(session_id))
     if not raw:
         return MemoryModel()
-    return MemoryModel.model_validate(raw)
+    memory = MemoryModel.model_validate(raw)
+    # Every reader builds from here, so this is the one place the blank turns
+    # have to go: a context file written before the guard existed still holds
+    # them, and a request must never carry one.
+    memory.messages = prune_empty_assistants(memory.messages)
+    return memory
 
 
 async def save_context(session_id: str, memory: MemoryModel) -> None:
+    # Pruned on the way out too, so a turn that produced no answer cannot leave
+    # an empty assistant message behind for the next read to filter again.
+    memory.messages = prune_empty_assistants(memory.messages)
     await write_json(context_path(session_id), memory.model_dump(mode="json"))
 
 

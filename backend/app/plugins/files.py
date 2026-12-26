@@ -21,7 +21,7 @@ from amrita_core.tools.models import (
 )
 from pydantic import BaseModel, Field
 
-from app.core.workspaces import resolve_workspace
+from app.core.workspaces import tool_workspace
 from app.plugins import PluginContext, PluginRuntime, ToolSource, load_config
 
 
@@ -50,7 +50,7 @@ class FileConfig(BaseModel):
     allow_outside_workspace: bool = Field(
         default=False,
         title="允许越过工作区",
-        description="关闭时所有路径必须位于当前工作区内。",
+        description="仅在完全权限下允许访问工作区外的路径。",
     )
 
 
@@ -72,7 +72,11 @@ def _schema(name: str, description: str, properties: dict[str, Any], required: l
 
 def _root(context: Any) -> Path:
     raw = getattr(getattr(context, "settings", None), "active_workspace", None)
-    return resolve_workspace(raw)
+    return tool_workspace(raw)
+
+
+def _allow_outside(context: Any, config: FileConfig) -> bool:
+    return getattr(context, "access_mode", None) == "full" and config.allow_outside_workspace
 
 
 def _resolve(root: Path, requested: str | None, allow_outside: bool) -> Path:
@@ -108,7 +112,7 @@ def _read_tool() -> ToolData:
         config = await _config()
         data = ctx.data
         try:
-            path = _resolve(_root(ctx), data.get("path"), config.allow_outside_workspace)
+            path = _resolve(_root(ctx), data.get("path"), _allow_outside(ctx, config))
         except ValueError as exc:
             return f"error: {exc}"
         if not path.is_file():
@@ -152,10 +156,18 @@ def _read_tool() -> ToolData:
 
 def _write_tool() -> ToolData:
     async def run(ctx: Any) -> str:
+        if getattr(ctx, "access_mode", None) not in {"workspace", "full"}:
+            return "error: read-only mode refuses file writes"
         config = await _config()
         data = ctx.data
         try:
-            path = _resolve(_root(ctx), data.get("path"), config.allow_outside_workspace)
+            path = _resolve(_root(ctx), data.get("path"), _allow_outside(ctx, config))
+            if (
+                ctx.access_mode != "full"
+                and path.exists()
+                and (not path.is_file() or path.stat().st_nlink > 1)
+            ):
+                return "error: workspace writes require a regular file without other hard links"
         except ValueError as exc:
             return f"error: {exc}"
         content = str(data.get("content") or "")
@@ -174,6 +186,7 @@ def _write_tool() -> ToolData:
         return f"wrote {len(content)} chars to {path}" + (" (append)" if append else "")
 
     return ToolData(
+        concurrency_safe=False,
         data=_schema(
             "file_write",
             "Write a UTF-8 text file inside the workspace. Creates parent "
@@ -197,7 +210,7 @@ def _list_tool() -> ToolData:
         config = await _config()
         data = ctx.data
         try:
-            path = _resolve(_root(ctx), data.get("path"), config.allow_outside_workspace)
+            path = _resolve(_root(ctx), data.get("path"), _allow_outside(ctx, config))
         except ValueError as exc:
             return f"error: {exc}"
         if not path.is_dir():
@@ -226,7 +239,7 @@ def _list_tool() -> ToolData:
                     entries.append(
                         f"{'  ' * (level - 1)}{child.name}{'/' if child.is_dir() else ''}{size}"
                     )
-                if child.is_dir() and level < depth:
+                if not child.is_symlink() and child.is_dir() and level < depth:
                     walk(child, level + 1)
 
         walk(path, 1)
@@ -262,7 +275,7 @@ def _search_tool() -> ToolData:
         if not needle:
             return "error: pattern is required"
         try:
-            root = _resolve(_root(ctx), data.get("path"), config.allow_outside_workspace)
+            root = _resolve(_root(ctx), data.get("path"), _allow_outside(ctx, config))
         except ValueError as exc:
             return f"error: {exc}"
         glob = str(data.get("glob") or "").strip()
@@ -273,7 +286,7 @@ def _search_tool() -> ToolData:
         for file in root.rglob("*"):
             if len(hits) >= config.max_search_results:
                 break
-            if not file.is_file():
+            if file.is_symlink() or not file.is_file():
                 continue
             if glob and not fnmatch.fnmatch(file.name, glob):
                 continue

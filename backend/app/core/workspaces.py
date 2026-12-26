@@ -42,6 +42,14 @@ def resolve_workspace(raw: str | None) -> Path:
     return PROJECT_ROOT
 
 
+def tool_workspace(raw: str | None) -> Path:
+    """Never redirect an unavailable workspace to the server checkout."""
+    root = Path(raw).expanduser().resolve() if raw else PROJECT_ROOT
+    if not root.is_dir() or _forbidden(root):
+        raise ValueError("工作区不存在或范围过大，请重新选择")
+    return root
+
+
 def _entry(path: Path) -> Workspace:
     return Workspace(name=path.name or str(path), path=str(path), added_at=time.time())
 

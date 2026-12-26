@@ -156,6 +156,7 @@ def _write_tool() -> ToolData:
         return todos.as_text()
 
     return ToolData(
+        concurrency_safe=False,
         data=_schema(
             "todo_write",
             "Replace the whole to-do list for this conversation. Use it to lay "
@@ -222,6 +223,7 @@ def _update_tool() -> ToolData:
         return todos.as_text()
 
     return ToolData(
+        concurrency_safe=False,
         data=_schema(
             "todo_update",
             "Change the existing to-do list: tick items off, reopen them, "

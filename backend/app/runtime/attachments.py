@@ -182,7 +182,11 @@ def build_user_content(text: str, attachments: list[dict[str, Any]]) -> UserCont
         items.append(TextContent(type="text", text=text))
     for item in attachments:
         kind = item.get("kind")
-        if kind == "image" and item.get("url"):
+        if kind in ("file", "session"):
+            from app.runtime.references import reference_text
+
+            items.append(TextContent(type="text", text=reference_text(item)))
+        elif kind == "image" and item.get("url"):
             items.append(
                 ImageContent(
                     type="image_url",

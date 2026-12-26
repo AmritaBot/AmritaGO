@@ -167,6 +167,7 @@ def build_tools(context: Any) -> list[ToolData]:
 
     return [
         ToolData(
+            concurrency_safe=False,
             data=_schema(
                 "memory_write",
                 "Write a file into this session's scratch directory. Use it for "
@@ -213,6 +214,7 @@ def build_tools(context: Any) -> list[ToolData]:
             custom_run=True,
         ),
         ToolData(
+            concurrency_safe=False,
             data=_schema(
                 "memory_delete",
                 "Delete a file from this session's scratch directory.",
