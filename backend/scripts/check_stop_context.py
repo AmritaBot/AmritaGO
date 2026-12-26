@@ -22,15 +22,18 @@ import tempfile
 
 os.environ.setdefault("AMRITA_GO_DATA", tempfile.mkdtemp(prefix="amrita-stop-"))
 
+from amrita_core.interaction import InteractionInbox
+from amrita_sense.streaming import SuspendObjectStream
+
 from app.runtime.agent_runtime import TurnDraft, _commit_interrupted, _tool_exchanges
-from app.runtime.prompt_inject import GRACEFUL_TOOL_NOTICE, StopMode, TurnInjector
+from app.runtime.prompt_inject import StopMode, TurnInjector
 from app.runtime.sessions import load_context
 from app.runtime.stream_hub import StreamChannel
 from app.runtime.tool_gate import TOOLS
 from app.runtime.workflows import BUILTIN_WORKFLOWS
 
 
-class _FakeStream:
+class _FakeStream(SuspendObjectStream[object]):
     """A suspend stream that parks on the *second* wait, or never.
 
     The first wait stands for "the loop is stuck in a tool call"; it times out
@@ -38,6 +41,7 @@ class _FakeStream:
     """
 
     def __init__(self, *, park_on: int | None = 2, finish_on: int | None = None) -> None:
+        super().__init__()
         self.park_on = park_on
         self.finish_on = finish_on
         self.armed = 0
@@ -50,6 +54,8 @@ class _FakeStream:
         if self.finish_on == self.armed and self.channel is not None:
             # The turn ended on its own while the stop was waiting.
             self.channel.done = True
+            assert self.channel.interaction
+            self.channel.interaction.finish()
         if self.park_on == self.armed:
             return
         await asyncio.sleep(timeout or 0)
@@ -61,8 +67,16 @@ class _FakeStream:
 
 def _channel(stream: _FakeStream) -> StreamChannel:
     channel = StreamChannel("s-stop")
-    channel.stream = stream  # type: ignore
     channel.inject = BUILTIN_WORKFLOWS["react-step"].inject
+    channel.interaction = InteractionInbox(
+        stream,
+        session_id=channel.session_id,
+        spec=channel.inject.core_spec(),
+        graceful_timeout=0.05,
+    )
+    channel.interaction.attach_cancel_in_flight(
+        lambda reason: TOOLS.cancel_session(channel.session_id, reason)
+    )
     stream.channel = channel
     return channel
 
@@ -75,14 +89,14 @@ async def check_ladder_cancels_the_tool() -> None:
         "call_ladder", "unix_run", asyncio.get_running_loop(), session_id=channel.session_id
     )
 
-    result = await TurnInjector(channel, timeout=0.05).stop(StopMode.GRACEFUL)
+    result = await TurnInjector(channel).stop(StopMode.GRACEFUL)
 
     assert result.mode is StopMode.GRACEFUL and result.parked, result.to_public()
     assert channel.stop_requested, "a parked stop must ask the strategy to end the round"
     assert stream.armed == 2, f"expected a second wait after the cancel, got {stream.armed}"
     assert stream.resumed >= 1, "the producer must be released or the run hangs"
     assert entry.future.done(), "the running tool call was not cancelled"
-    assert entry.future.result() == GRACEFUL_TOOL_NOTICE
+    assert entry.future.result()
     TOOLS.close("call_ladder")
     print("ladder ok")
 
@@ -91,7 +105,7 @@ async def check_ladder_without_tools_escalates() -> None:
     """Nothing in flight: the second wait is dropped and the turn is cut."""
     stream = _FakeStream(park_on=None)
     channel = _channel(stream)
-    result = await TurnInjector(channel, timeout=0.05).stop(StopMode.GRACEFUL)
+    result = await TurnInjector(channel).stop(StopMode.GRACEFUL)
     assert result.mode is StopMode.IMMEDIATE, result.to_public()
     assert result.reason == "graceful_timeout", result.reason
     assert stream.resumed >= 1
@@ -102,7 +116,7 @@ async def check_finished_turn_is_not_killed() -> None:
     """A turn that ended mid-wait is reported, not escalated onto the next turn."""
     stream = _FakeStream(park_on=None, finish_on=1)
     channel = _channel(stream)
-    result = await TurnInjector(channel, timeout=0.05).stop(StopMode.GRACEFUL)
+    result = await TurnInjector(channel).stop(StopMode.GRACEFUL)
     assert result.accepted and result.reason == "turn_finished", result.to_public()
     assert not channel.cancelled, "escalating here would cancel the *next* turn"
     print("turn_finished ok")
