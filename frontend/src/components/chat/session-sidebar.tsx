@@ -1,20 +1,4 @@
-/**
- * Session list, grouped by the workspace each conversation belongs to.
- *
- * A session is not a free-floating chat: it works inside one directory, and
- * that is the thing the user is actually switching between. Grouping by
- * workspace makes the sidebar say so, and gives every group its own "new
- * session here" so a conversation never starts in the wrong place.
- *
- * Deleting is only offered inside the archive. A live session instead gets
- * branch and archive: both are reversible, while deletion should require
- * opening the archive first — that is the whole point of having one.
- *
- * Archive and delete both ask once more before they run: the buttons are
- * hover-revealed icons on a row that is itself clickable, so a stray click on
- * the wrong row is easy, and a side bar is not the place to lose a transcript.
- */
-
+import * as Popover from "@radix-ui/react-popover";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArchiveIcon,
@@ -24,7 +8,12 @@ import {
   GitBranchIcon,
   ListChecksIcon,
   Loader2Icon,
-  MessageSquareIcon,
+  EllipsisIcon,
+  FolderPlusIcon,
+  BellDotIcon,
+  PinIcon,
+  PinOffIcon,
+  SquarePenIcon,
   PencilIcon,
   PlusIcon,
   SearchIcon,
@@ -122,8 +111,12 @@ function SessionRow({
   onBranch,
   selected = false,
   onToggle,
+  pinned,
+  onPin,
 }: {
-  session: SessionMeta;
+  session: SessionMeta & { waiting_approval?: boolean };
+  pinned: boolean;
+  onPin: () => void;
   active: boolean;
   archived: boolean;
   /** A turn for this session is alive server-side right now. */
@@ -159,163 +152,137 @@ function SessionRow({
     if (title && title !== session.title) onRename(title);
   };
 
+  const [menu, setMenu] = useState(false);
+  const waiting = running && session.waiting_approval;
+  const actions = archived
+    ? [
+        { label: "取消归档", icon: ArchiveRestoreIcon, run: onArchive },
+        { label: "永久删除", icon: Trash2Icon, run: onDelete },
+      ]
+    : [
+        {
+          label: pinned ? "取消置顶" : "置顶会话",
+          icon: pinned ? PinOffIcon : PinIcon,
+          run: onPin,
+        },
+        { label: "重命名", icon: PencilIcon, run: beginEdit },
+        { label: "创建分支", icon: GitBranchIcon, run: onBranch },
+        { label: "归档会话", icon: ArchiveIcon, run: onArchive },
+      ];
   return (
     <div
-      role={onToggle ? "checkbox" : "button"}
-      tabIndex={0}
-      aria-checked={onToggle ? selected : undefined}
-      onClick={onToggle ?? onSelect}
-      onKeyDown={(event) => {
-        if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault();
-          (onToggle ?? onSelect)();
-        }
-      }}
       className={cn(
-        "group relative flex cursor-pointer items-center gap-2 rounded-md px-2 py-2 text-sm transition-colors",
-        onToggle
-          ? cn(selected && "bg-sidebar-accent/80")
-          : active
-            ? "bg-sidebar-accent text-sidebar-accent-foreground"
-            : "hover:bg-sidebar-accent/60",
+        "group/row flex min-h-9 items-center gap-1 rounded-lg px-1 text-[13px] transition-colors hover:bg-sidebar-accent/60",
+        (onToggle ? selected : active) &&
+          "bg-sidebar-accent text-sidebar-accent-foreground",
         archived && "opacity-80",
       )}
+      onContextMenu={(event) => {
+        if (onToggle || editing) return;
+        event.preventDefault();
+        setMenu(true);
+      }}
     >
-      {session.parent_id ? (
-        <GitBranchIcon className="size-4 shrink-0 opacity-80" />
-      ) : (
-        <MessageSquareIcon className="size-4 shrink-0 opacity-80" />
-      )}
-      <div className="min-w-0 flex-1">
-        {" "}
-        {editing ? (
-          <input
-            autoFocus
-            value={draft}
-            onChange={(event) => setDraft(event.target.value)}
-            onClick={(event) => event.stopPropagation()}
-            onBlur={commitEdit}
-            onKeyDown={(event) => {
-              event.stopPropagation();
-              if (event.key === "Enter") event.currentTarget.blur();
-              if (event.key === "Escape") {
-                cancelled.current = true;
-                event.currentTarget.blur();
-              }
-            }}
-            className="w-full rounded-sm border border-border bg-background px-1.5 py-0.5 text-sm outline-none"
-          />
-        ) : (
-          <div
-            className={cn("truncate", running && !editing && "thinking-sheen")}
-            onDoubleClick={(event) => {
-              event.stopPropagation();
-              beginEdit();
-            }}
-            title={session.title}
-          >
-            {session.title}
-          </div>
-        )}
-        <div className="truncate text-[11px] text-muted-foreground">
-          {running ? "正在运行 · " : ""}
-          {relativeTime(session.updated_at)}
-          {session.usage.total_tokens > 0 && (
-            // Yields to the hover actions, which would otherwise overlap it.
-            <span
-              className={cn(
-                "transition-opacity",
-                !onToggle && "group-hover:opacity-0",
-              )}
-            >
-              {` · ${session.usage.total_tokens} tok`}
-            </span>
-          )}
-          {session.archived ? " · 已归档" : ""}
-        </div>
-      </div>
-      {/* In multi-select the checkbox takes the place of rename / branch / archive. */}
-      {onToggle ? (
+      {onToggle && (
         <Checkbox
           checked={selected}
-          // A Radix root is a button: keep the click from selecting the row.
-          onClick={(event) => event.stopPropagation()}
           onCheckedChange={onToggle}
           aria-label={`选择会话 ${session.title}`}
-          className="size-3.5"
+          className="ml-1 size-3.5"
+        />
+      )}
+      {editing ? (
+        <input
+          autoFocus
+          aria-label="重命名会话"
+          value={draft}
+          onChange={(event) => setDraft(event.target.value)}
+          onBlur={commitEdit}
+          onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing) return;
+            if (event.key === "Enter") event.currentTarget.blur();
+            if (event.key === "Escape") {
+              cancelled.current = true;
+              event.currentTarget.blur();
+            }
+          }}
+          className="min-w-0 flex-1 rounded-sm border border-border bg-background px-1.5 py-1 text-sm outline-none focus:border-ring"
         />
       ) : (
-        <div
-          // Absolutely placed so the tok count keeps the full row width.
-          className={cn(
-            "pointer-events-none absolute top-1/2 right-0 flex -translate-y-1/2 items-center gap-0.5",
-            "opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100",
-          )}
+        <button
+          type="button"
+          aria-current={active ? "page" : undefined}
+          title={`${session.title} · ${relativeTime(session.updated_at)} · ${session.usage.total_tokens} tok`}
+          onClick={onToggle ?? onSelect}
+          onDoubleClick={!onToggle && !archived ? beginEdit : undefined}
+          className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-1.5 py-2 text-left"
         >
-          {archived ? (
-            <>
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  onArchive();
-                }}
-                aria-label="取消归档"
-              >
-                <ArchiveRestoreIcon className="size-3.5" />
-              </Button>
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  onDelete();
-                }}
-                aria-label="删除会话"
-              >
-                <Trash2Icon className="size-3.5" />
-              </Button>
-            </>
-          ) : (
-            <>
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  beginEdit();
-                }}
-                aria-label="重命名会话"
-                title="重命名会话"
-              >
-                <PencilIcon className="size-3.5" />
-              </Button>
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  onBranch();
-                }}
-                aria-label="从此会话创建分支"
-              >
-                <GitBranchIcon className="size-3.5" />
-              </Button>
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  onArchive();
-                }}
-                aria-label="归档会话"
-              >
-                <ArchiveIcon className="size-3.5" />
-              </Button>
-            </>
+          {waiting ? (
+            <BellDotIcon className="size-3.5 shrink-0 text-primary" />
+          ) : running ? (
+            <Loader2Icon
+              className="size-3.5 shrink-0 animate-spin text-primary"
+              aria-label="正在运行"
+            />
+          ) : session.parent_id ? (
+            <GitBranchIcon className="size-3.5 shrink-0 text-muted-foreground" />
+          ) : null}
+          <span className="truncate">{session.title}</span>
+          {waiting && (
+            <span className="shrink-0 text-[11px] font-medium text-primary">
+              待确认
+            </span>
           )}
-        </div>
+          {archived && (
+            <span className="shrink-0 text-[10px] text-muted-foreground">
+              已归档
+            </span>
+          )}
+        </button>
+      )}
+      {!onToggle && !editing && (
+        <Popover.Root open={menu} onOpenChange={setMenu}>
+          <Popover.Trigger asChild>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label={`会话操作：${session.title}`}
+              className={cn(
+                "size-7 shrink-0 text-muted-foreground transition-opacity focus-visible:opacity-100 group-hover/row:opacity-100 pointer-coarse:opacity-100",
+                !menu && !active && "opacity-0",
+              )}
+            >
+              <EllipsisIcon />
+            </Button>
+          </Popover.Trigger>
+          <Popover.Portal>
+            <Popover.Content
+              align="end"
+              sideOffset={4}
+              collisionPadding={8}
+              aria-label="会话操作"
+              className="z-50 w-40 rounded-xl border bg-popover p-1 text-popover-foreground shadow-lg"
+            >
+              {actions.map(({ label, icon: Icon, run }) => (
+                <button
+                  key={label}
+                  type="button"
+                  className={cn(
+                    "flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm hover:bg-accent focus-visible:bg-accent",
+                    run === onDelete && "text-destructive",
+                  )}
+                  onClick={() => {
+                    setMenu(false);
+                    run();
+                  }}
+                >
+                  <Icon className="size-4" />
+                  {label}
+                </button>
+              ))}
+            </Popover.Content>
+          </Popover.Portal>
+        </Popover.Root>
       )}
     </div>
   );
@@ -341,6 +308,7 @@ interface WorkspaceGroup {
 function groupByWorkspace(
   sessions: SessionMeta[],
   workspaces: { name: string; path: string; last_used: number }[],
+  defaultWorkspace: string | null,
 ): WorkspaceGroup[] {
   const groups: WorkspaceGroup[] = workspaces.map((item) => ({
     path: item.path,
@@ -350,7 +318,7 @@ function groupByWorkspace(
   const index = new Map(
     groups.map((group, position) => [group.path, position]),
   );
-  const fallback = groups[0]?.path ?? "";
+  const fallback = defaultWorkspace ?? groups[0]?.path ?? "";
 
   for (const session of sessions) {
     const key = session.workspace ?? fallback;
@@ -393,6 +361,11 @@ export function SessionSidebar({
   onDeleteMany,
   onBranch,
   onOpenSettings,
+  onCommands,
+  onAddWorkspace,
+  pinned,
+  onPin,
+  defaultWorkspace,
   version = APP_VERSION,
 }: {
   sessions: SessionMeta[];
@@ -417,6 +390,11 @@ export function SessionSidebar({
   onDeleteMany: (ids: string[]) => void;
   onBranch: (session: SessionMeta) => void;
   onOpenSettings: () => void;
+  onCommands: () => void;
+  onAddWorkspace: () => void;
+  pinned: string[];
+  onPin: (id: string) => void;
+  defaultWorkspace: string | null;
   /** Backend-reported version; falls back to the bundle's own. */
   version?: string;
 }) {
@@ -479,12 +457,15 @@ export function SessionSidebar({
       return;
     }
     const token = ++searchToken.current;
+    setHits(new Map());
     const candidates = [...sessions, ...archived]
       .filter((session) => !titleIds.has(session.id))
       .filter((session) => !historyCache.current.has(session.id));
     if (candidates.length > 0) setSearching(true);
     void (async () => {
+      await new Promise((resolve) => window.setTimeout(resolve, 200));
       await pooledMap(candidates, SEARCH_CONCURRENCY, async (session) => {
+        if (token !== searchToken.current) return;
         try {
           const history = await api.history(session.id);
           historyCache.current.set(session.id, history.entries);
@@ -504,7 +485,7 @@ export function SessionSidebar({
       setSearching(false);
     })();
     return () => {
-      // A newer query supersedes this one; its results are dropped on arrival.
+      searchToken.current++;
     };
   }, [needle, titleIds, sessions, archived]);
   // Live and archived selections are mutually exclusive, so the bulk bar offers one action.
@@ -515,7 +496,6 @@ export function SessionSidebar({
   // What is waiting for a second click: one session, or the whole selection.
   const [pending, setPending] = useState<{
     ids: string[];
-    kind: "archive" | "delete";
     label: string;
   } | null>(null);
 
@@ -565,13 +545,19 @@ export function SessionSidebar({
     return count === members.length ? true : count > 0 ? "some" : false;
   };
 
-  const askSingle = (session: SessionMeta, kind: "archive" | "delete") =>
-    setPending({ ids: [session.id], kind, label: `「${session.title}」` });
+  const archiveNow = (ids: string[]) => {
+    if (!ids.length) return;
+    clearSelection();
+    if (ids.length === 1) onArchive(ids[0], true);
+    else onArchiveMany(ids);
+  };
+  const askDelete = (session: SessionMeta) =>
+    setPending({ ids: [session.id], label: `「${session.title}」` });
 
-  const askMany = (kind: "archive" | "delete") => {
-    const ids = kind === "archive" ? selected.live : selected.archived;
-    if (ids.length === 0) return;
-    const list = kind === "archive" ? sessions : archived;
+  const askDeleteMany = () => {
+    const ids = selected.archived;
+    if (!ids.length) return;
+    const list = archived;
     const titles = list
       .filter((session) => ids.includes(session.id))
       .map((session) => session.title);
@@ -579,20 +565,68 @@ export function SessionSidebar({
       titles.length <= 2
         ? titles.map((title) => `「${title}」`).join("、")
         : `「${titles[0]}」等 ${titles.length} 个会话`;
-    setPending({ ids: [...ids], kind, label });
+    setPending({ ids: [...ids], label });
   };
 
+  const pinnedSessions = selecting
+    ? []
+    : pinned.flatMap(
+        (id) => sessions.find((session) => session.id === id) ?? [],
+      );
   const groups = useMemo(
-    () => groupByWorkspace(sessions, workspaces),
-    [sessions, workspaces],
+    () =>
+      groupByWorkspace(
+        selecting
+          ? sessions
+          : sessions.filter((session) => !pinned.includes(session.id)),
+        workspaces,
+        defaultWorkspace,
+      ),
+    [sessions, workspaces, selecting, pinned, defaultWorkspace],
   );
   const archivedGroups = useMemo(
-    () => groupByWorkspace(archived, workspaces),
-    [archived, workspaces],
+    () => groupByWorkspace(archived, workspaces, defaultWorkspace),
+    [archived, workspaces, defaultWorkspace],
   );
   const selectedLive = selected.live;
   const selectedArchived = selected.archived;
   const selectedCount = selectedLive.length + selectedArchived.length;
+
+  const archivedActive = archived.some((s) => s.id === activeId);
+  useEffect(() => {
+    if (!activeId) return;
+    if (archivedActive) setShowArchive(true);
+    const key = (archivedActive ? "archived:" : "") + (activeWorkspace ?? "");
+    setCollapsed((prev) => prev.filter((item) => item !== key));
+  }, [activeId, activeWorkspace, archivedActive]);
+
+  const row = (session: SessionMeta) => {
+    const kind = session.archived ? "archived" : "live";
+    return (
+      <SessionRow
+        session={session}
+        active={activeId === session.id}
+        archived={session.archived}
+        running={runningIds.includes(session.id)}
+        pinned={pinned.includes(session.id)}
+        onPin={() => onPin(session.id)}
+        onSelect={() => {
+          onSelect(session.id);
+          setQuery("");
+        }}
+        onRename={(title) => onRename(session.id, title)}
+        onArchive={() =>
+          session.archived
+            ? onArchive(session.id, false)
+            : archiveNow([session.id])
+        }
+        onDelete={() => askDelete(session)}
+        onBranch={() => onBranch(session)}
+        selected={selected[kind].includes(session.id)}
+        onToggle={selecting ? () => toggle(session.id, kind) : undefined}
+      />
+    );
+  };
 
   const toggleGroup = (path: string) => {
     setCollapsed((prev) =>
@@ -641,16 +675,22 @@ export function SessionSidebar({
           <Button
             variant="ghost"
             size="icon-sm"
-            onClick={onCreate}
-            aria-label="新建会话"
-            title="在当前工作区新建会话"
+            aria-label="命令面板"
+            title="命令面板 (Ctrl / ⌘ K)"
+            onClick={onCommands}
           >
-            <PlusIcon />
+            <SearchIcon />
           </Button>
         </div>
       </div>
-
-      <div className="border-b border-sidebar-border px-3 py-2">
+      <div className="space-y-2 px-3 pt-3 pb-2">
+        <Button
+          variant="outline"
+          className="w-full justify-start gap-2 rounded-lg"
+          onClick={onCreate}
+        >
+          <SquarePenIcon /> 新建会话
+        </Button>
         <div className="relative">
           <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
           <Input
@@ -685,7 +725,7 @@ export function SessionSidebar({
             <Button
               variant="ghost"
               size="sm"
-              onClick={() => askMany("archive")}
+              onClick={() => archiveNow(selected.live)}
               title="把选中的会话移到归档"
             >
               <ArchiveIcon className="size-3" />
@@ -698,7 +738,7 @@ export function SessionSidebar({
               size="sm"
               className="text-destructive hover:text-destructive"
               // Deleting stays an archive-only action, even in bulk.
-              onClick={() => askMany("delete")}
+              onClick={() => askDeleteMany()}
               title="永久删除选中的已归档会话"
             >
               <Trash2Icon className="size-3" />
@@ -733,22 +773,7 @@ export function SessionSidebar({
                 </p>
                 <ul className="flex flex-col gap-0.5">
                   {titleHits.map((session) => (
-                    <li key={session.id}>
-                      <SessionRow
-                        session={session}
-                        active={session.id === activeId}
-                        archived={session.archived}
-                        running={runningIds.includes(session.id)}
-                        onSelect={() => {
-                          onSelect(session.id);
-                          setQuery("");
-                        }}
-                        onRename={(title) => onRename(session.id, title)}
-                        onArchive={() => askSingle(session, "archive")}
-                        onDelete={() => askSingle(session, "delete")}
-                        onBranch={() => onBranch(session)}
-                      />
-                    </li>
+                    <li key={session.id}>{row(session)}</li>
                   ))}
                 </ul>
               </section>
@@ -761,20 +786,7 @@ export function SessionSidebar({
                 <ul className="flex flex-col gap-0.5">
                   {contentHits.map(({ session, snippet }) => (
                     <li key={session.id}>
-                      <SessionRow
-                        session={session}
-                        active={session.id === activeId}
-                        archived={session.archived}
-                        running={runningIds.includes(session.id)}
-                        onSelect={() => {
-                          onSelect(session.id);
-                          setQuery("");
-                        }}
-                        onRename={(title) => onRename(session.id, title)}
-                        onArchive={() => askSingle(session, "archive")}
-                        onDelete={() => askSingle(session, "delete")}
-                        onBranch={() => onBranch(session)}
-                      />
+                      {row(session)}
                       <p className="px-7 pb-1 text-[11px] leading-4 text-muted-foreground">
                         {snippet.before}
                         <mark className="rounded-xs bg-primary/15 px-0.5 text-foreground">
@@ -798,8 +810,37 @@ export function SessionSidebar({
       ) : (
         <div className="flex-1 overflow-y-auto px-2 py-2">
           <div className="flex flex-col gap-2">
+            {pinnedSessions.length > 0 && (
+              <section>
+                <h2 className="flex items-center gap-1.5 px-2 pb-1 text-xs font-medium text-muted-foreground">
+                  <PinIcon className="size-3.5" /> 置顶
+                </h2>
+                {pinnedSessions.map((session) => (
+                  <div key={session.id}>{row(session)}</div>
+                ))}
+              </section>
+            )}
+            <div className="flex items-center justify-between px-2 text-xs font-medium text-muted-foreground">
+              工作区
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label="添加工作区"
+                title="添加工作区"
+                onClick={onAddWorkspace}
+              >
+                <FolderPlusIcon />
+              </Button>
+            </div>
             {groups.map((group) => {
               const isOpen = !collapsed.includes(group.path);
+              const running = group.sessions.filter((s) =>
+                runningIds.includes(s.id),
+              );
+              const waiting = running.some(
+                (s: SessionMeta & { waiting_approval?: boolean }) =>
+                  s.waiting_approval,
+              );
               const isActiveGroup =
                 activeWorkspace !== null && group.path === activeWorkspace;
               return (
@@ -830,6 +871,7 @@ export function SessionSidebar({
                     )}
                     <button
                       type="button"
+                      aria-expanded={isOpen}
                       onClick={() => toggleGroup(group.path)}
                       className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
                       title={group.path || group.name}
@@ -863,12 +905,20 @@ export function SessionSidebar({
                       <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
                         {group.sessions.length}
                       </span>
+                      {!isOpen && running.length > 0 && (
+                        <span className="ml-auto shrink-0 text-[11px] text-primary">
+                          {waiting ? "待确认" : `${running.length} 运行中`}
+                        </span>
+                      )}
                     </button>
                     <Button
                       variant="ghost"
                       size="icon-sm"
-                      className="size-6 shrink-0 opacity-0 transition-opacity group-hover/head:opacity-100"
-                      onClick={() => onCreateIn(group.path)}
+                      className="size-6 shrink-0 text-muted-foreground hover:text-foreground"
+                      onClick={() => {
+                        setQuery("");
+                        onCreateIn(group.path);
+                      }}
                       aria-label={`在 ${group.name} 新建会话`}
                       title={`在 ${group.name} 新建会话`}
                     >
@@ -879,31 +929,17 @@ export function SessionSidebar({
                   {isOpen && (
                     <ul className="mt-0.5 flex flex-col gap-0.5">
                       {group.sessions.map((session) => (
-                        <li key={session.id}>
-                          <SessionRow
-                            session={session}
-                            active={session.id === activeId}
-                            archived={false}
-                            running={runningIds.includes(session.id)}
-                            onSelect={() => onSelect(session.id)}
-                            onRename={(title) => onRename(session.id, title)}
-                            onArchive={() => askSingle(session, "archive")}
-                            onDelete={() => askSingle(session, "delete")}
-                            onBranch={() => onBranch(session)}
-                            selected={selectedLive.includes(session.id)}
-                            onToggle={
-                              selecting
-                                ? () => toggle(session.id, "live")
-                                : undefined
-                            }
-                          />
-                        </li>
+                        <li key={session.id}>{row(session)}</li>
                       ))}
-                      {group.sessions.length === 0 && (
-                        <li className="px-7 py-1 text-[11px] text-muted-foreground">
-                          这个工作区还没有会话
-                        </li>
-                      )}
+                      {group.sessions.length === 0 &&
+                        !pinnedSessions.some(
+                          (s) =>
+                            (s.workspace ?? defaultWorkspace) === group.path,
+                        ) && (
+                          <li className="px-7 py-1 text-[11px] text-muted-foreground">
+                            这个工作区还没有会话
+                          </li>
+                        )}
                     </ul>
                   )}
                 </section>
@@ -983,28 +1019,7 @@ export function SessionSidebar({
                       {isOpen && (
                         <ul className="mt-0.5 flex flex-col gap-0.5">
                           {group.sessions.map((session) => (
-                            <li key={session.id}>
-                              <SessionRow
-                                session={session}
-                                active={session.id === activeId}
-                                archived
-                                running={runningIds.includes(session.id)}
-                                onSelect={() => onSelect(session.id)}
-                                onRename={(title) =>
-                                  onRename(session.id, title)
-                                }
-                                // Restore immediately because it simply undoes archiving.
-                                onArchive={() => onArchive(session.id, false)}
-                                onDelete={() => askSingle(session, "delete")}
-                                onBranch={() => onBranch(session)}
-                                selected={selectedArchived.includes(session.id)}
-                                onToggle={
-                                  selecting
-                                    ? () => toggle(session.id, "archived")
-                                    : undefined
-                                }
-                              />
-                            </li>
+                            <li key={session.id}>{row(session)}</li>
                           ))}
                         </ul>
                       )}
@@ -1038,41 +1053,21 @@ export function SessionSidebar({
           if (!open) setPending(null);
         }}
         title={
-          pending === null
-            ? ""
-            : pending.kind === "delete"
-              ? pending.ids.length > 1
-                ? `永久删除这 ${pending.ids.length} 个会话？`
-                : "永久删除这个会话？"
-              : pending.ids.length > 1
-                ? `把这 ${pending.ids.length} 个会话归档？`
-                : "把这个会话归档？"
+          pending && pending.ids.length > 1
+            ? `永久删除这 ${pending.ids.length} 个会话？`
+            : "永久删除这个会话？"
         }
         description={
-          pending === null ? null : pending.kind === "delete" ? (
-            <>{pending.label}的消息、用量记录会一起删掉，无法恢复。</>
-          ) : (
-            <>
-              {pending.label}会从会话列表移到「归档」，
-              <br />
-              内容不变，随时可以取消归档。
-            </>
-          )
+          pending && <>{pending.label}的消息、用量记录会一起删掉，无法恢复。</>
         }
-        confirmLabel={pending?.kind === "delete" ? "永久删除" : "归档"}
-        destructive={pending?.kind === "delete"}
+        confirmLabel="永久删除"
+        destructive
         onConfirm={() => {
-          if (pending === null) return;
-          const { ids, kind } = pending;
+          if (!pending) return;
+          const { ids } = pending;
           clearSelection();
-          if (kind === "delete") {
-            if (ids.length === 1) onDelete(ids[0]);
-            else onDeleteMany(ids);
-          } else if (ids.length === 1) {
-            onArchive(ids[0], true);
-          } else {
-            onArchiveMany(ids);
-          }
+          if (ids.length === 1) onDelete(ids[0]);
+          else onDeleteMany(ids);
         }}
       />
     </>

@@ -1,5 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArchiveIcon,
+  BotIcon,
+  FileDiffIcon,
+  FolderPlusIcon,
+  FolderIcon,
+  GaugeIcon,
+  ListChecksIcon,
+  MessageSquareIcon,
+  PinIcon,
+  SearchIcon,
+  SettingsIcon,
+  SquarePenIcon,
+  TerminalIcon,
+  UsersIcon,
   MonitorIcon,
   MoonIcon,
   PanelLeftIcon,
@@ -9,6 +23,10 @@ import {
 import { toast } from "sonner";
 
 import { ChatView } from "@/components/chat/chat-view";
+import {
+  CommandPalette,
+  type PaletteAction,
+} from "@/components/chat/command-palette";
 import { SessionSidebar } from "@/components/chat/session-sidebar";
 import { SettingsDialog } from "@/components/chat/settings-dialog";
 import type { SettingsTab } from "@/components/chat/settings-dialog";
@@ -25,6 +43,7 @@ import {
   type Workspace,
 } from "@/lib/api";
 import { APP_VERSION, loadAppVersion } from "@/lib/version";
+import { clearDraft } from "@/lib/draft-store";
 import { cn } from "@/lib/utils";
 
 const THEME_LABEL = {
@@ -39,13 +58,55 @@ const THEME_ICON = {
   system: MonitorIcon,
 } as const;
 
+const PIN_KEY = "amrita:sidebar:pinned";
+const narrow = () => window.innerWidth < 900;
+const report = (error: unknown) =>
+  toast.error(String(error).replace(/^Error:\s*/, ""));
+const settingsLinks: [SettingsTab, string][] = [
+  ["providers", "模型与服务商"],
+  ["agents", "Agent 预设"],
+  ["workspaces", "工作区管理"],
+  ["behaviour", "Agent 行为"],
+  ["tools", "工具与权限"],
+  ["context", "上下文与记忆"],
+  ["skills", "技能"],
+  ["mcp", "MCP 服务"],
+  ["plugins", "插件"],
+  ["shortcuts", "快捷键"],
+  ["core", "高级"],
+];
+
 export default function App() {
   const { theme, cycle } = useTheme();
   const ThemeIcon = THEME_ICON[theme];
   const [sessions, setSessions] = useState<SessionMeta[]>([]);
   const [archived, setArchived] = useState<SessionMeta[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarOpen, setSidebarOpen] = useState(() => !narrow());
+  const [commandsOpen, setCommandsOpen] = useState(false);
+  const [pinned, setPinned] = useState<string[]>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(PIN_KEY) ?? "[]");
+      if (Array.isArray(saved))
+        return saved.filter((id) => typeof id === "string");
+    } catch {
+      /* Private browsing may disable storage. */
+    }
+    return [];
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem(PIN_KEY, JSON.stringify(pinned));
+    } catch {
+      /* Session only. */
+    }
+  }, [pinned]);
+  useEffect(() => {
+    const media = window.matchMedia("(min-width: 900px)");
+    const resize = () => setSidebarOpen(media.matches);
+    media.addEventListener("change", resize);
+    return () => media.removeEventListener("change", resize);
+  }, []);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("providers");
   // Bumped when the settings page closes so children re-read what they cached.
@@ -265,7 +326,9 @@ export default function App() {
     const reusable = sessions.find(
       (session) =>
         session.message_count === 0 &&
+        !session.usage?.turns &&
         !session.archived &&
+        !runningIds.includes(session.id) &&
         where(session.workspace) === where(target),
     );
     if (reusable) {
@@ -281,6 +344,7 @@ export default function App() {
 
   /** After a deletion, make sure the open conversation still exists. */
   const landAfterDelete = (removed: Set<string>) => {
+    setPinned((prev) => prev.filter((id) => !removed.has(id)));
     if (activeId === null || !removed.has(activeId)) return;
     const remaining = sessions.filter((session) => !removed.has(session.id));
     if (remaining.length > 0) {
@@ -298,6 +362,7 @@ export default function App() {
 
   const deleteSession = async (id: string) => {
     await api.deleteSession(id);
+    clearDraft(id);
     setSessions((prev) => prev.filter((session) => session.id !== id));
     setArchived((prev) => prev.filter((session) => session.id !== id));
     landAfterDelete(new Set([id]));
@@ -306,6 +371,7 @@ export default function App() {
   const deleteSessions = async (ids: string[]) => {
     const result = await api.deleteSessions(ids);
     const removed = new Set(result.deleted);
+    removed.forEach(clearDraft);
     setSessions((prev) => prev.filter((session) => !removed.has(session.id)));
     setArchived((prev) => prev.filter((session) => !removed.has(session.id)));
     landAfterDelete(removed);
@@ -430,13 +496,185 @@ export default function App() {
   );
   const activeArchived = active?.archived === true;
 
+  const select = (id: string) => {
+    setActiveId(id);
+    if (narrow()) setSidebarOpen(false);
+  };
+  const newSession = (path?: string) => void createSession(path).catch(report);
+  const openSettings = (tab: SettingsTab) => {
+    setSettingsTab(tab);
+    setSettingsOpen(true);
+  };
+  const openCommands = () => {
+    if (narrow()) setSidebarOpen(false);
+    setCommandsOpen(true);
+  };
+  useEffect(() => {
+    const handler = (event: KeyboardEvent) => {
+      if (event.isComposing || event.defaultPrevented || event.repeat) return;
+      const key = event.key.toLowerCase();
+      if (
+        event.key === "Escape" &&
+        narrow() &&
+        sidebarOpen &&
+        !document.querySelector('[role="dialog"]')
+      ) {
+        setSidebarOpen(false);
+        return;
+      }
+      if (!(event.ctrlKey || event.metaKey) || event.shiftKey) return;
+      if (commandsOpen && key === "k") {
+        event.preventDefault();
+        setCommandsOpen(false);
+        return;
+      }
+      if (
+        booting ||
+        settingsOpen ||
+        addWorkspaceOpen ||
+        document.querySelector('[role="dialog"]')
+      )
+        return;
+      if (event.altKey && event.code === "KeyN") newSession();
+      else if (event.altKey) return;
+      else if (key === "k") openCommands();
+      else if (key === ",") setSettingsOpen(true);
+      else if (
+        key === "b" &&
+        !(
+          event.target instanceof Element &&
+          event.target.closest('input,textarea,[contenteditable="true"]')
+        )
+      )
+        setSidebarOpen((prev) => !prev);
+      else return;
+      event.preventDefault();
+    };
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  });
+
+  const commands = (): PaletteAction[] => {
+    const items: PaletteAction[] = [
+      {
+        id: "new",
+        group: "常用操作",
+        title: "新建会话",
+        detail: "Ctrl/⌘ Alt N",
+        icon: SquarePenIcon,
+        run: () => newSession(),
+      },
+      {
+        id: "add",
+        group: "常用操作",
+        title: "添加工作区",
+        icon: FolderPlusIcon,
+        run: () => setAddWorkspaceOpen(true),
+      },
+      {
+        id: "settings",
+        group: "常用操作",
+        title: "打开设置",
+        detail: "Ctrl/⌘ ,",
+        icon: SettingsIcon,
+        run: () => setSettingsOpen(true),
+      },
+      {
+        id: "theme",
+        group: "常用操作",
+        title: "切换主题",
+        detail: THEME_LABEL[theme],
+        icon: ThemeIcon,
+        run: cycle,
+      },
+    ];
+    if (active && !activeArchived) {
+      for (const [panel, title, icon] of [
+        ["tasks", "任务进度", ListChecksIcon],
+        ["changes", "文件变更", FileDiffIcon],
+        ["context", "上下文统计", GaugeIcon],
+        ["terminal", "终端", TerminalIcon],
+        ["agents", "子代理", UsersIcon],
+      ] as const) {
+        items.push({
+          id: panel,
+          group: "工作台",
+          title,
+          keywords: panel,
+          icon,
+          run: () =>
+            window.dispatchEvent(
+              new CustomEvent("amrita:workbench", { detail: panel }),
+            ),
+        });
+      }
+    }
+    workspaces.forEach((workspace) =>
+      items.push({
+        id: `workspace:${workspace.path}`,
+        group: "在工作区新建会话",
+        title: workspace.name,
+        detail: workspace.path,
+        icon: FolderIcon,
+        run: () => newSession(workspace.path),
+      }),
+    );
+    if (active && !activeArchived)
+      models.forEach((model) =>
+        items.push({
+          id: `model:${model.key}`,
+          group: "切换当前会话模型",
+          title: model.label || model.model,
+          keywords: model.model,
+          detail: model.provider,
+          icon: BotIcon,
+          run: () =>
+            void configureSession({ model: model.key })
+              .then(() =>
+                toast.success(`已切换到 ${model.label || model.model}`),
+              )
+              .catch(report),
+        }),
+      );
+    settingsLinks.forEach(([tab, title]) =>
+      items.push({
+        id: `settings:${tab}`,
+        group: "设置",
+        title,
+        keywords: tab,
+        icon: SettingsIcon,
+        run: () => openSettings(tab),
+      }),
+    );
+    for (const session of [...sessions, ...archived]) {
+      const path = session.workspace ?? activeWorkspace;
+      items.push({
+        id: `session:${session.id}`,
+        group: session.archived ? "已归档会话" : "会话",
+        title: session.title,
+        detail:
+          workspaces.find((w) => w.path === path)?.name ?? path ?? undefined,
+        icon: session.archived
+          ? ArchiveIcon
+          : pinned.includes(session.id)
+            ? PinIcon
+            : MessageSquareIcon,
+        run: () => select(session.id),
+      });
+    }
+    return items;
+  };
+
   return (
     <div className="flex h-full overflow-hidden bg-background">
       <aside
+        inert={!sidebarOpen}
+        aria-label="会话导航"
         className={cn(
           "z-30 flex h-full w-[264px] shrink-0 flex-col border-r border-sidebar-border bg-sidebar transition-[margin] duration-200",
           !sidebarOpen && "-ml-[264px]",
-          "max-md:absolute max-md:shadow-xl",
+          "max-[900px]:absolute",
+          sidebarOpen && "max-[900px]:shadow-xl",
         )}
       >
         <SessionSidebar
@@ -450,18 +688,28 @@ export default function App() {
           activeWorkspace={active?.workspace ?? activeWorkspace}
           activeId={activeId}
           runningIds={runningIds}
-          onSelect={(id) => {
-            setActiveId(id);
-            if (window.innerWidth < 900) setSidebarOpen(false);
-          }}
-          onCreate={() => void createSession()}
-          onCreateIn={(path) => void createSession(path)}
-          onDelete={deleteSession}
-          onDeleteMany={deleteSessions}
-          onArchiveMany={archiveSessions}
-          onRename={renameSession}
-          onArchive={archiveSession}
-          onBranch={branchSession}
+          onSelect={select}
+          defaultWorkspace={activeWorkspace}
+          onCreate={() => newSession()}
+          onCreateIn={newSession}
+          onCommands={openCommands}
+          onAddWorkspace={() => setAddWorkspaceOpen(true)}
+          pinned={pinned}
+          onPin={(id) =>
+            setPinned((prev) =>
+              prev.includes(id)
+                ? prev.filter((item) => item !== id)
+                : [id, ...prev],
+            )
+          }
+          onDelete={(id) => void deleteSession(id).catch(report)}
+          onDeleteMany={(ids) => void deleteSessions(ids).catch(report)}
+          onArchiveMany={(ids) => void archiveSessions(ids).catch(report)}
+          onRename={(id, title) => void renameSession(id, title).catch(report)}
+          onArchive={(id, value) =>
+            void archiveSession(id, value).catch(report)
+          }
+          onBranch={(source) => void branchSession(source).catch(report)}
           onOpenSettings={() => setSettingsOpen(true)}
           version={appVersion}
         />
@@ -469,7 +717,7 @@ export default function App() {
 
       {sidebarOpen && (
         <div
-          className="fixed inset-0 z-20 bg-black/30 md:hidden"
+          className="fixed inset-0 z-20 bg-black/30 min-[900px]:hidden"
           onClick={() => setSidebarOpen(false)}
         />
       )}
@@ -481,7 +729,8 @@ export default function App() {
             size="icon-sm"
             className="max-sm:size-10"
             onClick={() => setSidebarOpen((prev) => !prev)}
-            aria-label="Toggle sidebar"
+            aria-label="切换侧栏"
+            aria-expanded={sidebarOpen}
           >
             <PanelLeftIcon />
           </Button>
@@ -493,6 +742,7 @@ export default function App() {
                 onChange={(event) => setTitleDraft(event.target.value)}
                 onBlur={() => void commitRename()}
                 onKeyDown={(event) => {
+                  if (event.nativeEvent.isComposing) return;
                   if (event.key === "Enter") event.currentTarget.blur();
                   if (event.key === "Escape") {
                     renameCancelled.current = true;
@@ -525,7 +775,7 @@ export default function App() {
             )}
             {active && (
               <p className="truncate text-xs text-muted-foreground">
-                {active.agent ?? "标准模式"} · {active.message_count} 条消息
+                {active.agent ?? "标准模式"} · {active.message_count} 条提问
                 {active.usage && active.usage.total_tokens > 0
                   ? ` · ${active.usage.total_tokens} tok`
                   : ""}
@@ -534,8 +784,19 @@ export default function App() {
           </div>
           <Button
             variant="ghost"
+            size="sm"
+            className="text-muted-foreground"
+            onClick={openCommands}
+            title="命令面板 (Ctrl / ⌘ K)"
+            aria-label="打开命令面板"
+          >
+            <SearchIcon />
+            <kbd className="text-xs max-sm:hidden">Ctrl / ⌘ K</kbd>
+          </Button>
+          <Button
+            variant="ghost"
             size="icon-sm"
-            className="max-sm:size-10"
+            className="max-sm:hidden"
             asChild
           >
             <a
@@ -600,6 +861,9 @@ export default function App() {
             onRunningChange={(value) => {
               if (activeId) markRunning(activeId, value);
             }}
+            onPromptCount={(count) => setSessions((prev) => prev.map((s) =>
+              s.id === activeId ? { ...s, message_count: count } : s,
+            ))}
             onSelectWorkspace={async (path) => {
               // Apply the workspace to this session and future sessions.
               await configureSession({ workspace: path });
@@ -616,6 +880,15 @@ export default function App() {
             onSelectModel={async (key) => {
               // The model belongs to this conversation; switching it must not re-point others.
               await configureSession({ model: key });
+            }}
+            onEditConfig={({ workspace, agent, model }) => {
+              setSessions((prev) =>
+                prev.map((item) =>
+                  item.id === activeId
+                    ? { ...item, workspace, agent, model }
+                    : item,
+                ),
+              );
             }}
             onModelsChanged={() => {
               void refreshContext();
@@ -635,6 +908,12 @@ export default function App() {
         )}
       </main>
 
+      {commandsOpen && (
+        <CommandPalette
+          actions={commands()}
+          onClose={() => setCommandsOpen(false)}
+        />
+      )}
       <SettingsDialog
         open={settingsOpen}
         onOpenChange={handleSettingsOpenChange}

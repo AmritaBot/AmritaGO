@@ -22,6 +22,10 @@ const TRIGGERS: { label: string; keywords: string[] }[] = [
     label: "请求失败：重试两次后本轮失败（进度已保存）",
     keywords: ["重试", "请求失败", "retry"],
   },
+  {
+    label: "空回答：模型没有返回文本（带 TryAgain）",
+    keywords: ["空回答", "空响应", "没有返回", "empty"],
+  },
   { label: "待办面板", keywords: ["计划", "待办", "todo", "plan"] },
   {
     label: "审批面板（可驳回）",
@@ -38,6 +42,18 @@ const TRIGGERS: { label: string; keywords: string[] }[] = [
   { label: "手动取消工具（填原因）", keywords: ["取消", "中止", "cancel"] },
   { label: "工具超时", keywords: ["超时", "timeout"] },
   { label: "上下文压缩提示", keywords: ["压缩", "compact", "摘要"] },
+  {
+    label: "数学公式（行内 / 块级 / 矩阵）",
+    keywords: ["公式", "数学", "math", "latex"],
+  },
+  {
+    label: "掩码与换行（<pwd> 芯片、假 key）",
+    keywords: ["掩码", "密码", "pwd", "换行"],
+  },
+  {
+    label: "流式半截语法（remend 补全）",
+    keywords: ["半截", "未闭合", "remend"],
+  },
   { label: "代码块与表格", keywords: ["代码", "code", "表格", "table"] },
   { label: "图表（mermaid）", keywords: ["图", "mermaid", "flow"] },
   { label: "HTML 预览", keywords: ["html", "网页"] },

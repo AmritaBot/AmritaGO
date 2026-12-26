@@ -1,87 +1,99 @@
-/**
- * Footer row under the composer: the run's numbers plus the session actions.
- *
- * One row, deliberately. This used to be three stacked blocks (a "重新载入"
- * row, a stats row, a connection row) which added ~40px of dead height under
- * the input box for information that is all of one line's worth. The reload
- * button moves into that same row, at the far right where the eye already
- * looks for a session-level action.
- *
- * The terminal lives here too: shell sessions are part of *this* conversation
- * (the agent ran those commands for this task), so inspecting them belongs on
- * the main screen, not three levels into a settings dialog.
- */
-
-import { useState } from "react";
-import { ChevronDownIcon, SquareTerminalIcon } from "lucide-react";
-
-import { RunMeta } from "@/components/chat/run-meta";
-import { TerminalPanel } from "@/components/chat/terminal-panel";
-import type { LiveUsage, RunPlan } from "@/hooks/use-chat-socket";
-import type { TurnUsage, UsageTotals } from "@/lib/api";
+import { RotateCcwIcon, SquareTerminalIcon } from "lucide-react";
+import type {
+  ConnectionState,
+  LiveUsage,
+  RunPlan,
+} from "@/hooks/use-chat-socket";
+import type { TodoList, TurnUsage } from "@/lib/api";
+import { MockHint } from "./mock-help";
+import { MOCK_WORKFLOW_TITLE } from "@/lib/mock-stream";
 import { cn } from "@/lib/utils";
+import { RunMeta } from "./run-meta";
+import { panels, type Desk } from "./workbench";
 
 export function ChatFooter({
+  desk,
+  connection,
   busy,
   plan,
   live,
   last,
-  totals,
-  connection,
-  onReload,
+  todos,
   contextMessages,
+  onReload,
 }: {
+  desk: Desk;
+  contextMessages: number | null;
+  connection: ConnectionState;
   busy: boolean;
   plan: RunPlan | null;
   live: LiveUsage | null;
   last: TurnUsage | null;
-  totals: UsageTotals | null;
-  connection: "connecting" | "open" | "closed";
+  todos: TodoList | null;
   onReload: () => void;
-  contextMessages?: number | null;
 }) {
-  const [terminalOpen, setTerminalOpen] = useState(false);
-
+  const button =
+    "inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-1.5 hover:bg-muted hover:text-foreground aria-pressed:bg-muted aria-pressed:text-foreground";
   return (
-    <div className="shrink-0 border-t border-border/60 bg-background">
-      <div className="mx-auto flex w-full max-w-3xl items-center gap-2 px-4 py-1">
+    <div className="shrink-0 border-t border-border/60 px-2 py-1 text-[11px] text-muted-foreground">
+      <div className="mx-auto flex w-full max-w-3xl items-center gap-1 overflow-x-auto whitespace-nowrap tabular-nums [scrollbar-width:none]">
         <button
           type="button"
-          onClick={() => setTerminalOpen((prev) => !prev)}
-          aria-expanded={terminalOpen}
-          title="查看 Agent 在本会话里用过的 shell 与命令输出"
-          className={cn(
-            "inline-flex shrink-0 items-center gap-1 rounded px-1 py-0.5 text-[11px] transition-colors hover:bg-muted",
-            terminalOpen ? "text-foreground" : "text-muted-foreground",
-          )}
+          className={button}
+          aria-pressed={desk.terminal}
+          title="终端、输出与运行日志 (Ctrl + `)"
+          onClick={() => desk.setTerminal((v) => !v)}
         >
-          <SquareTerminalIcon className="size-3" />
+          <SquareTerminalIcon className="size-3.5" />
           终端
-          <ChevronDownIcon
+        </button>
+        {(["tasks", "changes", "agents", "context"] as const).map((id) => {
+          const { label, icon: Icon } = panels[id];
+          return (
+            <button
+              type="button"
+              key={id}
+              className={button}
+              aria-pressed={desk.panel === id}
+              onClick={() => desk.toggle(id)}
+            >
+              <Icon className="size-3.5" />
+              {label}
+              {id === "tasks" &&
+                !!todos?.total &&
+                `${todos.done}/${todos.total}`}
+              {id === "context" && (
+                <RunMeta
+                  busy={busy}
+                  live={live}
+                  last={last}
+                  contextMessages={contextMessages}
+                />
+              )}
+            </button>
+          );
+        })}
+        {plan?.workflowTitle === MOCK_WORKFLOW_TITLE && <MockHint side="top" />}
+        <button
+          className={cn(button, "ml-auto")}
+          title="从磁盘重读历史并重连"
+          aria-label="重新载入"
+          onClick={onReload}
+        >
+          <span
             className={cn(
-              "size-3 transition-transform",
-              terminalOpen && "rotate-180",
+              "size-1.5 rounded-full",
+              connection === "open" ? "bg-emerald-500" : "bg-amber-500",
             )}
           />
+          {connection === "open"
+            ? "已连接"
+            : connection === "connecting"
+              ? "连接中"
+              : "正在重连"}
+          <RotateCcwIcon className="size-3" />
         </button>
-
-        <RunMeta
-          busy={busy}
-          plan={plan}
-          live={live}
-          last={last}
-          totals={totals}
-          connection={connection}
-          onReload={onReload}
-          contextMessages={contextMessages}
-        />
       </div>
-
-      {terminalOpen && (
-        <div className="mx-auto max-h-[45vh] w-full max-w-3xl overflow-y-auto px-4 pb-3">
-          <TerminalPanel />
-        </div>
-      )}
     </div>
   );
 }

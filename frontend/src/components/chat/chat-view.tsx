@@ -10,9 +10,9 @@ import {
   GaugeIcon,
   GitBranchIcon,
   Loader2Icon,
+  MessageSquareIcon,
   PencilIcon,
   RotateCcwIcon,
-  XIcon,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -21,7 +21,11 @@ import { splitSections } from "@/components/chat/step-notes";
 import { ChatFooter } from "@/components/chat/chat-footer";
 import { Trace } from "@/components/chat/trace";
 import { AuditPanel } from "@/components/chat/audit-panel";
-import { TodoPanel } from "@/components/chat/todo-panel";
+import { Activity, Inspector, useDesk } from "./workbench";
+import { WorkbenchContext } from "./workbench-context";
+import { TerminalDock } from "./terminal-dock";
+import { McpWait } from "./mcp-wait";
+import { attachmentLabel, referenceKey } from "@/lib/mentions";
 import type { SettingsTab } from "@/components/chat/settings-dialog";
 import {
   Composer,
@@ -41,11 +45,9 @@ import {
 import { api } from "@/lib/api";
 import type { ModelOption, RunningTool, StopMode } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
+import { isPrivateDraft, readDraft, writeDraft } from "@/lib/draft-store";
 import { isMockMode } from "@/lib/mock-stream";
 import { cn } from "@/lib/utils";
-
-/** One file on a prompt; the bubble's list is optional, this is the item. */
-type EditAttachment = NonNullable<ChatMessage["attachments"]>[number];
 
 /** Least -> most permissive; mirrors the backend's ordering. */
 const ACCESS_ORDER: Permission[] = ["readonly", "workspace", "full"];
@@ -253,12 +255,209 @@ function endsFoldedHistory(message: ChatMessage): boolean {
   });
 }
 
+function composerGuard(mock: boolean, models: ModelOption[], activeModel: string | null, uploading: number): GuardState {
+  if (mock) return { blocked: null, needsModel: false };
+  if (models.length === 0) {
+    return {
+      blocked: "还没有配置模型，先去设置 -> 模型里添加。",
+      needsModel: true,
+    };
+  }
+  if (!activeModel) {
+    return { blocked: "还没有选中模型。", needsModel: true };
+  }
+  // Allow keyless local providers; the provider screen handles the warning.
+  if (uploading > 0) {
+    return { blocked: `正在上传附件（${uploading}）…`, needsModel: false };
+  }
+  return { blocked: null, needsModel: false };
+}
+
+function useAttachments(initial: PendingAttachment[]) {
+  const [pending, setPending] = useState(initial);
+  const [uploading, setUploading] = useState(0);
+
+  /**
+   * Upload files the way the backend wants them: images as data URLs so a
+   * multimodal model receives pixels, text as a stored file so a long paste
+   * does not have to be re-read on every round.
+   */
+  const attach = async (files: File[]) => {
+    setUploading((prev) => prev + files.length);
+    for (const file of files) {
+      try {
+        if (file.type.startsWith("image/")) {
+          if (file.size > 8 * 1024 * 1024) {
+            toast.error(`${file.name} 超过 8 MiB，已跳过`);
+            continue;
+          }
+          const dataUrl = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result));
+            reader.onerror = () => reject(reader.error);
+            reader.readAsDataURL(file);
+          });
+          const stored = await api.uploadAttachment({
+            kind: "image",
+            name: file.name,
+            data_url: dataUrl,
+          });
+          setPending((prev) => [
+            ...prev,
+            {
+              id: stored.id,
+              kind: "image",
+              name: stored.name,
+              size: stored.size,
+              url: stored.url ?? dataUrl,
+              path: stored.path,
+            },
+          ]);
+        } else {
+          const text = await file.text();
+          const stored = await api.uploadAttachment({
+            kind: "text",
+            name: file.name,
+            text,
+          });
+          setPending((prev) => [
+            ...prev,
+            {
+              id: stored.id,
+              kind: "text",
+              name: stored.name,
+              size: stored.size,
+              path: stored.path,
+            },
+          ]);
+        }
+      } catch (error) {
+        toast.error(`${file.name}: ${String(error).replace(/^Error:\s*/, "")}`);
+      } finally {
+        setUploading((prev) => Math.max(0, prev - 1));
+      }
+    }
+  };
+
+  const remove = (id: string) => setPending((prev) => prev.filter((item) => item.id !== id));
+  return { pending, setPending, uploading, attach, remove };
+}
+
+function permissionsFor(agents: AgentOption[], name: string): Permission[] {
+  const declared = agents.find((item) => item.name === name)?.access;
+  if (declared == null) return ACCESS_ORDER;
+  // Never promote a read-only selection when switching presets.
+  return ACCESS_ORDER.filter((mode) => mode === "readonly" || declared.includes(mode));
+}
+
+type SharedComposer = Pick<React.ComponentProps<typeof Composer>,
+  "sessionId" | "agents" | "workspaces" | "models" | "commands" | "onAddWorkspace" |
+  "onConfigureModel" | "onStop" | "onRevoke">;
+
+type EditConfig = { agent: string; workspace: string | null; model: string | null; access: Permission };
+
+function PromptEditor({ message, shared, initial, mock, cancel, save, configure, queuedCount }: {
+  queuedCount: number;
+  message: ChatMessage;
+  shared: SharedComposer;
+  initial: EditConfig;
+  mock: boolean;
+  cancel: () => void;
+  save: (text: string, files: PendingAttachment[], config: EditConfig) => Promise<boolean>;
+  configure: () => void;
+}) {
+  const [text, setText] = useState(message.content);
+  const [agent, setAgent] = useState(initial.agent);
+  const [workspace, setWorkspace] = useState(initial.workspace);
+  const [model, setModel] = useState(initial.model);
+  const [permission, setPermission] = useState(() => {
+    const original = ACCESS_ORDER.find((mode) => mode === message.access) ?? "readonly";
+    return ACCESS_ORDER.indexOf(original) < ACCESS_ORDER.indexOf(initial.access) ? original : initial.access;
+  });
+  const allowed = permissionsFor(shared.agents, agent);
+  const access = narrowPermission(allowed, permission);
+  const { pending, setPending, uploading, attach, remove } = useAttachments(message.attachments ?? []);
+  const guard = composerGuard(mock, shared.models, model, uploading);
+  const [saving, setSaving] = useState(false);
+  const lock = useRef(false);
+  const editor = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const node = editor.current;
+    if (!node) return;
+    node.scrollIntoView({ block: "center" });
+    // Keep keyboard focus out of the blurred page. Portalled settings and
+    // workspace dialogs remain interactive outside the application root.
+    const disabled: HTMLElement[] = [];
+    for (let child: HTMLElement = node; child.parentElement && child.parentElement !== document.body; child = child.parentElement) {
+      for (const sibling of child.parentElement.children) {
+        if (sibling !== child && sibling instanceof HTMLElement && !sibling.inert) {
+          sibling.inert = true;
+          disabled.push(sibling);
+        }
+      }
+    }
+    return () => { for (const sibling of disabled) sibling.inert = false; };
+  }, []);
+  return (
+    <div ref={editor} role="dialog" aria-modal="true" aria-label="编辑并重发" className="relative z-40 rounded-2xl bg-background shadow-xl ring-1 ring-border">
+    {queuedCount > 0 && <p className="px-3 pt-2 text-xs text-amber-600 dark:text-amber-400">保存并重发将清除 {queuedCount} 条待发送消息。</p>}
+    <Composer
+      {...shared}
+      edit={{ saving, cancel }}
+      busy={false}
+      value={text}
+      onChange={setText}
+      activeWorkspace={workspace}
+      activeAgent={agent}
+      activeModel={model}
+      permission={access}
+      allowedPermissions={allowed}
+      attachments={pending}
+      uploading={uploading > 0}
+      guard={guard}
+      onAttach={(files) => void attach(files)}
+      onReference={workspace === initial.workspace ? (item) => setPending((prev) => [...prev, item]) : undefined}
+      onRemoveAttachment={remove}
+      onSelectWorkspace={(path) => {
+        if (path !== workspace && pending.some((item) => item.kind === "file" || item.kind === "session")) {
+          toast.error("请先移除当前工作区的引用，再切换工作区");
+          return;
+        }
+        if (path !== initial.workspace) toast.info("编辑时切换工作区后，需重发完成才能搜索新工作区的引用");
+        setWorkspace(path);
+      }}
+      onSelectAgent={(name) => {
+        setAgent(name);
+        setPermission(narrowPermission(permissionsFor(shared.agents, name), access));
+      }}
+      onSelectModel={setModel}
+      onSelectPermission={setPermission}
+      onCommand={(name) => {
+        if (name === "model") configure();
+        if (name === "blocked") toast.error(guard.blocked ?? "无法发送");
+      }}
+      onSend={(content) => {
+        if (lock.current || uploading) return false;
+        lock.current = true;
+        setSaving(true);
+        void save(content, pending, { agent, workspace, model, access }).then((saved) => {
+          if (saved) cancel();
+        }).catch((error) => toast.error(String(error))).finally(() => {
+          lock.current = false;
+          setSaving(false);
+        });
+        return true;
+      }}
+    />
+    </div>
+  );
+}
+
 function MessageBubble({
   message,
-  models = [],
-  defaultModel = null,
   onBranch,
   onRetry,
+  onTryAgain,
   onEdit,
   runningTools,
   onCancelTool,
@@ -269,33 +468,17 @@ function MessageBubble({
   /** Re-send the prompt behind a failed turn. Only wired up for errors. */
   onRetry?: () => void;
   /**
-   * Rewrite this prompt and send it again. Only offered for the last prompt
-   * the agent never answered.
+   * Retry a turn the model answered with nothing.
    *
-   * Attachments and the model are part of the prompt: the edit form can drop
-   * a picture, add a file, or answer the same question with another model.
+   * The server replaces the latest failure without deleting the prompt.
    */
-  onEdit?: (
-    text: string,
-    attachments: EditAttachment[],
-    model: string | null,
-  ) => void;
-  /** Switchable models, so the edit form can re-point this turn. */
-  models?: ModelOption[];
-  /** Model this conversation uses now; the edit form starts from it. */
-  defaultModel?: string | null;
+  onTryAgain?: (messageId: string) => void;
+  onEdit?: () => void;
   /** Live tool calls, so a running row can offer 取消. */
   runningTools?: Record<string, RunningTool>;
   onCancelTool?: (tool: RunningTool) => void;
 }) {
   const [copied, setCopied] = useState(false);
-  // Keep the single editable prompt draft local to its message.
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(message.content);
-  // The edit form owns its own copy: dropping a file must not touch the bubble.
-  const [editFiles, setEditFiles] = useState<EditAttachment[]>([]);
-  const [editModel, setEditModel] = useState<string | null>(null);
-  const [editUploading, setEditUploading] = useState(false);
   const isUser = message.role === "user";
   // Copy what the user reads as the answer; the timeline decides the layout.
   const { answer } = useMemo(
@@ -320,173 +503,6 @@ function MessageBubble({
       (item) => item.kind !== "image",
     );
 
-    const submitEdit = () => {
-      const text = draft.trim();
-      if (!text || !onEdit) return;
-      setEditing(false);
-      onEdit(text, editFiles, editModel);
-    };
-
-    const beginEdit = () => {
-      setDraft(message.content);
-      setEditFiles(message.attachments ?? []);
-      setEditModel(defaultModel);
-      setEditing(true);
-    };
-
-    /** Same upload rules as the composer: images as data URLs, text as files. */
-    const addEditFiles = async (files: File[]) => {
-      setEditUploading(true);
-      for (const file of files) {
-        try {
-          if (file.type.startsWith("image/")) {
-            if (file.size > 8 * 1024 * 1024) {
-              toast.error(`${file.name} 超过 8 MiB，已跳过`);
-              continue;
-            }
-            const dataUrl = await new Promise<string>((resolve, reject) => {
-              const reader = new FileReader();
-              reader.onload = () => resolve(String(reader.result));
-              reader.onerror = () => reject(reader.error);
-              reader.readAsDataURL(file);
-            });
-            const stored = await api.uploadAttachment({
-              kind: "image",
-              name: file.name,
-              data_url: dataUrl,
-            });
-            setEditFiles((prev) => [
-              ...prev,
-              {
-                id: stored.id,
-                kind: "image",
-                name: stored.name,
-                url: stored.url ?? dataUrl,
-                path: stored.path,
-              },
-            ]);
-          } else {
-            const text = await file.text();
-            const stored = await api.uploadAttachment({
-              kind: "text",
-              name: file.name,
-              text,
-            });
-            setEditFiles((prev) => [
-              ...prev,
-              {
-                id: stored.id,
-                kind: "text",
-                name: stored.name,
-                path: stored.path,
-              },
-            ]);
-          }
-        } catch (error) {
-          toast.error(
-            `${file.name}: ${String(error).replace(/^Error:\s*/, "")}`,
-          );
-        }
-      }
-      setEditUploading(false);
-    };
-
-    if (editing) {
-      return (
-        <div className="flex flex-col items-end gap-2">
-          <textarea
-            autoFocus
-            value={draft}
-            onChange={(event) => setDraft(event.target.value)}
-            onKeyDown={(event) => {
-              // Enter sends, Shift+Enter keeps the newline; Esc abandons.
-              if (event.key === "Enter" && !event.shiftKey) {
-                event.preventDefault();
-                submitEdit();
-              } else if (event.key === "Escape") {
-                event.preventDefault();
-                setEditing(false);
-              }
-            }}
-            rows={Math.min(12, Math.max(3, draft.split("\n").length))}
-            aria-label="编辑消息"
-            className="w-full max-w-[min(80%,42rem)] resize-none rounded-xl border border-border bg-background px-3 py-2 text-sm leading-relaxed outline-none focus:border-ring/60"
-          />
-          <div className="flex w-full max-w-[min(80%,42rem)] flex-wrap items-center gap-1.5">
-            {editFiles.map((item) => (
-              <span
-                key={item.id}
-                className="flex items-center gap-1 rounded-md border border-border px-1.5 py-0.5 text-[11px]"
-              >
-                <span className="max-w-[10rem] truncate">{item.name}</span>
-                <button
-                  type="button"
-                  aria-label={`移除 ${item.name}`}
-                  onClick={() =>
-                    setEditFiles((prev) =>
-                      prev.filter((entry) => entry.id !== item.id),
-                    )
-                  }
-                  className="text-muted-foreground transition-colors hover:text-foreground"
-                >
-                  <XIcon className="size-3" />
-                </button>
-              </span>
-            ))}
-            <label
-              className={cn(
-                "cursor-pointer rounded-md border border-dashed border-border px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-accent",
-                editUploading && "pointer-events-none opacity-50",
-              )}
-            >
-              {editUploading ? "上传中…" : "添加附件"}
-              <input
-                type="file"
-                multiple
-                className="hidden"
-                onChange={(event) => {
-                  const files = Array.from(event.target.files ?? []);
-                  event.target.value = "";
-                  void addEditFiles(files);
-                }}
-              />
-            </label>
-            {models.length > 0 && (
-              <select
-                aria-label="这一轮使用的模型"
-                value={editModel ?? ""}
-                onChange={(event) => setEditModel(event.target.value || null)}
-                className="max-w-[12rem] rounded-md border border-border bg-background px-1.5 py-0.5 text-[11px]"
-              >
-                <option value="">默认模型</option>
-                {models.map((model) => (
-                  <option key={model.key} value={model.key}>
-                    {model.label || model.model}
-                  </option>
-                ))}
-              </select>
-            )}
-            <span className="ml-auto flex items-center gap-1.5">
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => setEditing(false)}
-              >
-                取消
-              </Button>
-              <Button
-                size="sm"
-                onClick={submitEdit}
-                disabled={!draft.trim() || editUploading}
-              >
-                保存并重发
-              </Button>
-            </span>
-          </div>
-        </div>
-      );
-    }
-
     return (
       <div className="group flex flex-col items-end gap-1.5">
         {images.length > 0 && (
@@ -506,11 +522,11 @@ function MessageBubble({
             {files.map((file) => (
               <span
                 key={file.id}
-                title={file.path ?? file.name}
-                className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-2 py-1 text-[11px] text-muted-foreground"
+                title={attachmentLabel(file, true)}
+                className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-border bg-card px-2 py-1 text-[11px] text-muted-foreground"
               >
-                <FileTextIcon className="size-3" />
-                {file.name}
+                {file.kind === "session" ? <MessageSquareIcon className="size-3 shrink-0" /> : <FileTextIcon className="size-3 shrink-0" />}
+                <span className="truncate">{attachmentLabel(file)}</span>
               </span>
             ))}
           </div>
@@ -534,7 +550,7 @@ function MessageBubble({
               <Button
                 variant="ghost"
                 size="icon-sm"
-                onClick={beginEdit}
+                onClick={onEdit}
                 aria-label="编辑并重发"
                 title="编辑并重发：回滚到这条消息之前，再按新内容重新提问"
               >
@@ -580,7 +596,18 @@ function MessageBubble({
           <CircleAlertIcon className="mt-0.5 size-3.5 shrink-0" />
           <div className="min-w-0 flex-1">
             <p className="break-all whitespace-pre-wrap">{message.error}</p>
-            {onRetry && (
+            {message.emptyResponse && onTryAgain ? (
+              <Button
+                variant="outline"
+                size="sm"
+                className="mt-2 h-7 gap-1 border-destructive/40 bg-background px-2 text-[11px] text-foreground hover:bg-muted"
+                onClick={() => onTryAgain(message.id)}
+                title="使用原模型重试，权限不超过原请求和当前设置"
+              >
+                <RotateCcwIcon className="size-3" />
+                重新生成
+              </Button>
+            ) : onRetry ? (
               <Button
                 variant="outline"
                 size="sm"
@@ -591,7 +618,7 @@ function MessageBubble({
                 <RotateCcwIcon className="size-3" />
                 重试
               </Button>
-            )}
+            ) : null}
           </div>
         </div>
       )}
@@ -734,9 +761,11 @@ export function ChatView({
   onSelectAgent,
   onSelectModel,
   onModelsChanged,
+  onEditConfig,
   onOpenSettings,
   onBranch,
   onRunningChange,
+  onPromptCount,
   onUnarchive,
   readOnly = false,
 }: {
@@ -760,11 +789,13 @@ export function ChatView({
   onSelectModel: (name: string) => void;
   /** Re-read the provider list after a model attribute was changed. */
   onModelsChanged: () => void;
+  onEditConfig: (config: EditConfig) => void;
   onOpenSettings: (tab?: SettingsTab) => void;
   /** Fork the session at a history entry, keeping that message. */
   onBranch: (message: ChatMessage) => void;
   /** Tell the sidebar this conversation started or stopped working. */
   onRunningChange?: (running: boolean) => void;
+  onPromptCount?: (count: number) => void;
 }) {
   const {
     messages,
@@ -779,41 +810,58 @@ export function ChatView({
     lastUsage,
     contextMessages,
     pendingConfirms,
+    mcpWait,
+    skipMcp,
     todos,
     clearTodos,
     sendConfirm,
     retry,
+    retryEmpty,
     editPrompt,
     limitRequest,
     resolveLimit,
     runningTools,
     cancelTool,
     injectCapability,
-    queuedPrompt,
+    queued,
     stopping,
     offerPrompt,
     revokePrompt,
-    revokedDraft,
-    clearRevokedDraft,
+    promotePrompt,
+    unsent,
+    setUnsent,
   } = useChatSocketFor(sessionId);
+  const desk = useDesk(readOnly);
+  const activeTools = Object.values(runningTools);
   const [permission, setPermission] = useState<Permission>("workspace");
   // The tool call the user asked to cancel; the dialog collects the reason.
   const [cancelTarget, setCancelTarget] = useState<RunningTool | null>(null);
   // Fetch backend commands so plugin commands need no frontend changes.
   const [commands, setCommands] = useState<CommandOption[]>([]);
-  const [pending, setPending] = useState<PendingAttachment[]>([]);
-  const [uploading, setUploading] = useState(0);
+  /**
+   * The unsent prompt lives here rather than inside the composer: this view is
+   * remounted on every session switch (`key={activeId}`), and a draft that
+   * disappeared with the component was the whole complaint. The store keeps it
+   * per session, so switching away and back — or reloading — brings it back.
+   */
+  const restored = useMemo(() => readDraft(sessionId), [sessionId]);
+  const [draft, setDraft] = useState(() => restored?.text ?? "");
+  const { pending, setPending, uploading, attach, remove } = useAttachments(restored?.attachments ?? []);
+  useEffect(() => {
+    if (!unsent) return;
+    setDraft((current) => [unsent.content, current].filter(Boolean).join("\n\n"));
+    setPending((current) => [
+      ...(unsent.attachments ?? [])
+        .filter((file) => !current.some((item) => referenceKey(item) === referenceKey(file))),
+      ...current,
+    ]);
+    setUnsent(null);
+  }, [unsent, setUnsent]);
   const scroller = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
   const [showJump, setShowJump] = useState(false);
 
-  // Offer only preset-approved modes; read-only presets show a locked label.
-  const allowedPermissions = useMemo<Permission[]>(() => {
-    const declared = agents.find((item) => item.name === activeAgent)?.access;
-    if (!declared || declared.length === 0) return ACCESS_ORDER;
-    return ACCESS_ORDER.filter((mode) => declared.includes(mode));
-  }, [agents, activeAgent]);
-
+  const allowedPermissions = permissionsFor(agents, activeAgent);
   const effectivePermission = narrowPermission(allowedPermissions, permission);
 
   /**
@@ -829,11 +877,10 @@ export function ChatView({
     for (let index = messages.length - 1; index >= 0; index -= 1) {
       const message = messages[index];
       if (message.role !== "user") continue;
-      if (message.id === queuedPrompt?.bubbleId) continue;
       return message.id;
     }
     return null;
-  }, [messages, queuedPrompt]);
+  }, [messages]);
 
   /**
    * Save one attribute of the active model from the switcher.
@@ -873,85 +920,7 @@ export function ChatView({
     return () => window.removeEventListener("amrita:mock-mode", sync);
   }, []);
 
-  const guard: GuardState = useMemo(() => {
-    if (mock) return { blocked: null, needsModel: false };
-    if (models.length === 0) {
-      return {
-        blocked: "还没有配置模型，先去设置 -> 模型里添加。",
-        needsModel: true,
-      };
-    }
-    if (!activeModel) {
-      return { blocked: "还没有选中模型。", needsModel: true };
-    }
-    // Allow keyless local providers; the provider screen handles the warning.
-    if (uploading > 0) {
-      return { blocked: `正在上传附件（${uploading}）…`, needsModel: false };
-    }
-    return { blocked: null, needsModel: false };
-  }, [mock, models, activeModel, uploading]);
-
-  /**
-   * Upload files the way the backend wants them: images as data URLs so a
-   * multimodal model receives pixels, text as a stored file so a long paste
-   * does not have to be re-read on every round.
-   */
-  const attach = async (files: File[]) => {
-    setUploading((prev) => prev + files.length);
-    for (const file of files) {
-      try {
-        if (file.type.startsWith("image/")) {
-          if (file.size > 8 * 1024 * 1024) {
-            toast.error(`${file.name} 超过 8 MiB，已跳过`);
-            continue;
-          }
-          const dataUrl = await new Promise<string>((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(String(reader.result));
-            reader.onerror = () => reject(reader.error);
-            reader.readAsDataURL(file);
-          });
-          const stored = await api.uploadAttachment({
-            kind: "image",
-            name: file.name,
-            data_url: dataUrl,
-          });
-          setPending((prev) => [
-            ...prev,
-            {
-              id: stored.id,
-              kind: "image",
-              name: stored.name,
-              size: stored.size,
-              url: stored.url ?? dataUrl,
-              path: stored.path,
-            },
-          ]);
-        } else {
-          const text = await file.text();
-          const stored = await api.uploadAttachment({
-            kind: "text",
-            name: file.name,
-            text,
-          });
-          setPending((prev) => [
-            ...prev,
-            {
-              id: stored.id,
-              kind: "text",
-              name: stored.name,
-              size: stored.size,
-              path: stored.path,
-            },
-          ]);
-        }
-      } catch (error) {
-        toast.error(`${file.name}: ${String(error).replace(/^Error:\s*/, "")}`);
-      } finally {
-        setUploading((prev) => Math.max(0, prev - 1));
-      }
-    }
-  };
+  const guard = composerGuard(mock, models, activeModel, uploading);
 
   useEffect(() => {
     let cancelled = false;
@@ -976,12 +945,25 @@ export function ChatView({
   }, [contextVersion]);
 
   // Report this session's busy state; App polls background sessions.
+  const lastCount = useRef(0);
   useEffect(() => {
     onRunningChange?.(busy);
-  }, [busy, onRunningChange]);
+    if (busy || !messages.length || readOnly) return;
+    const count = messages.filter((item) => item.role === 'user').length;
+    if (count !== lastCount.current) {
+      lastCount.current = count;
+      onPromptCount?.(count);
+    }
+  }, [busy, onRunningChange, messages, onPromptCount, readOnly]);
+
+  // Save the unsent prompt, attachments included. The store debounces the write
+  // by 100 ms, so typing does not serialise an attached image on every keystroke.
+  useEffect(() => {
+    writeDraft(sessionId, { text: draft, attachments: pending });
+  }, [sessionId, draft, pending]);
 
   useLayoutEffect(() => {
-    if (!stickToBottom.current) return;
+    if (!stickToBottom.current || !messages.length) return;
     const node = scroller.current;
     if (node) node.scrollTop = node.scrollHeight;
   }, [messages]);
@@ -995,7 +977,12 @@ export function ChatView({
       setShowJump(distance > 240);
     };
     node.addEventListener("scroll", onScroll, { passive: true });
-    return () => node.removeEventListener("scroll", onScroll);
+    const observer = new ResizeObserver(() => {
+      if (stickToBottom.current && node.querySelector('[data-chat-entry]')) node.scrollTop = node.scrollHeight;
+    });
+    observer.observe(node);
+    if (node.firstElementChild) observer.observe(node.firstElementChild);
+    return () => { observer.disconnect(); node.removeEventListener("scroll", onScroll); };
   }, []);
 
   useEffect(() => {
@@ -1018,21 +1005,9 @@ export function ChatView({
 
   /** One send path for the composer and the starters, so both behave alike. */
   const submit = (text: string, mode?: StopMode) => {
-    const files = pending.map((item) => ({
-      id: item.id,
-      kind: item.kind,
-      name: item.name,
-      url: item.url ?? null,
-      path: item.path ?? null,
-    }));
+    const files = pending;
     if (busy) {
-      // Queue for the next turn and end this one; the composer picks the mode.
-      const queued = offerPrompt(
-        text,
-        files,
-        mode ?? (stopping ? "immediate" : "graceful"),
-      );
-      if (!queued) {
+      if (!offerPrompt(text, files, mode, activeModel, effectivePermission)) {
         toast.error("连接已断开，无法排队；请等本轮结束后再发送");
         return false;
       }
@@ -1057,8 +1032,18 @@ export function ChatView({
     submit(text);
   };
 
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const editing = !readOnly && editingId !== null && editingId === editableId;
+  const shared: SharedComposer = {
+    sessionId, workspaces, agents, models, commands, onAddWorkspace,
+    onConfigureModel: configureModel, onStop: stop, onRevoke: revokePrompt,
+  };
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <WorkbenchContext.Provider value={desk.context}>
+    <div ref={desk.host} className="relative flex min-h-0 min-w-0 flex-1">
+    <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+      {editing && <div aria-hidden="true" className="fixed inset-0 z-[35] bg-background/45 backdrop-blur-[4px]" />}
       <div ref={scroller} className="relative min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 py-6">
           {messages.length === 0 && (
@@ -1068,24 +1053,59 @@ export function ChatView({
             />
           )}
           {messages.map((message) => (
-            <div key={message.id} className="flex flex-col gap-2">
-              <MessageBubble
-                message={message}
-                models={models}
-                defaultModel={activeModel}
-                onBranch={readOnly ? undefined : onBranch}
-                runningTools={runningTools}
-                onCancelTool={readOnly ? undefined : setCancelTarget}
-                // Allow retry only after a failed turn has finished.
-                onRetry={readOnly || !message.error || busy ? undefined : retry}
-                onEdit={
-                  !readOnly && message.id === editableId
-                    ? (text, attachments, model) => {
-                        void editPrompt(message.id, text, attachments, model);
-                      }
-                    : undefined
-                }
-              />
+            <div key={message.id} data-chat-entry className="flex flex-col gap-2">
+              {!readOnly && editingId === message.id && editableId === message.id ? (
+                <PromptEditor
+                  queuedCount={queued.length}
+                  message={message}
+                  shared={shared}
+                  initial={{ agent: activeAgent, workspace: activeWorkspace, model: activeModel, access: effectivePermission }}
+                  mock={mock}
+                  configure={() => onOpenSettings("providers")}
+                  cancel={() => setEditingId(null)}
+                  save={async (content, files, config) => {
+                    const saved = await editPrompt(message.id, content, files, config.model,
+                      config.access, config.agent, config.workspace);
+                    if (saved) {
+                      stickToBottom.current = true;
+                      setPermission(config.access);
+                      if (!mock) onEditConfig(config);
+                    }
+                    return saved;
+                  }}
+                />
+              ) : (
+                <MessageBubble
+                  message={message}
+                  onBranch={readOnly ? undefined : onBranch}
+                  runningTools={runningTools}
+                  onCancelTool={readOnly ? undefined : setCancelTarget}
+                  // Allow retry only after a failed turn has finished.
+                  onRetry={
+                    readOnly || !message.error || message.emptyResponse || busy
+                      ? undefined
+                      : () => retry(message.id, activeModel, effectivePermission)
+                  }
+                  // An empty answer is retried by rolling its prompt back, which
+                  // only makes sense for the newest bubble.
+                  onTryAgain={
+                    readOnly ||
+                    busy ||
+                    !message.emptyResponse ||
+                    message.id !== messages[messages.length - 1]?.id
+                      ? undefined
+                      : (id) => void retryEmpty(id, activeModel, effectivePermission)
+                  }
+                  onEdit={
+                    !readOnly && message.id === editableId
+                      ? () => {
+                          stickToBottom.current = false;
+                          setEditingId(message.id);
+                        }
+                      : undefined
+                  }
+                />
+              )}
               {endsFoldedHistory(message) && <ReadOnlyDivider />}
             </div>
           ))}
@@ -1132,42 +1152,48 @@ export function ChatView({
               onAbort={() => resolveLimit("abort")}
             />
           )}
-          <TodoPanel todos={todos} onClear={clearTodos} />
+          {isPrivateDraft(draft, pending) && (
+            <p className="mx-auto max-w-4xl px-4 py-1 text-xs text-muted-foreground">
+              检测到敏感内容，草稿仅保存在内存中，刷新后会丢失。发送时仍会提交原文。
+            </p>
+          )}
           <Composer
+            {...shared}
             busy={busy}
             stopping={stopping}
-            pendingPrompt={queuedPrompt}
+            onStopAndClear={() => stop("immediate", true)}
+            runStatus={mcpWait ? <McpWait wait={mcpWait} onSkip={skipMcp} /> : <Activity started={messages.at(-1)?.createdAt} tools={activeTools} todos={todos}
+              waiting={stopping ? '正在停止…' : pendingConfirms.length || limitRequest ? '等待确认' : undefined}
+              open={() => desk.select('tasks')} />}
+            queued={queued}
+            onPromote={promotePrompt}
             inject={injectCapability}
-            seed={revokedDraft}
-            onSeedConsumed={clearRevokedDraft}
-            workspaces={workspaces}
+            value={draft}
+            onChange={setDraft}
             activeWorkspace={activeWorkspace}
-            agents={agents}
             activeAgent={activeAgent}
-            models={models}
             activeModel={activeModel}
             permission={effectivePermission}
             allowedPermissions={allowedPermissions}
             attachments={pending}
+            uploading={uploading > 0}
             guard={guard}
             onSend={submit}
-            onStop={stop}
-            onRevoke={revokePrompt}
             onAttach={(files) => {
               void attach(files);
             }}
-            onRemoveAttachment={(id) =>
-              setPending((prev) => prev.filter((item) => item.id !== id))
-            }
-            onSelectWorkspace={onSelectWorkspace}
-            onAddWorkspace={onAddWorkspace}
+            onRemoveAttachment={remove}
+            onReference={(item) => setPending((prev) => [...prev, item])}
+            onSelectWorkspace={(path) => {
+              if (path !== activeWorkspace && pending.some((item) => item.kind === "file" || item.kind === "session")) {
+                toast.error("请先移除当前工作区的引用，再切换工作区");
+                return;
+              }
+              onSelectWorkspace(path);
+            }}
             onSelectAgent={onSelectAgent}
             onSelectModel={onSelectModel}
             onSelectPermission={setPermission}
-            commands={commands}
-            onConfigureModel={(key, patch) => {
-              void configureModel(key, patch);
-            }}
             onCommand={(name) => {
               // Handle local commands here; the composer sends backend commands as messages.
               if (name === "model") onOpenSettings("providers");
@@ -1175,13 +1201,14 @@ export function ChatView({
             }}
           />
           <ChatFooter
+            desk={desk}
+            contextMessages={contextMessages}
+            todos={todos}
             busy={busy}
             plan={plan}
             live={liveUsage}
             last={lastUsage}
-            totals={totals}
             connection={connection}
-            contextMessages={contextMessages}
             onReload={() => {
               void reload();
               toast.success("已重新载入");
@@ -1189,6 +1216,18 @@ export function ChatView({
           />
         </div>
       )}
+      {!readOnly && <TerminalDock key={`${sessionId}:${activeWorkspace}:${effectivePermission}`}
+        sessionId={sessionId} accessMode={effectivePermission} open={desk.terminal}
+        onOpenChange={desk.setTerminal} messages={messages} busy={busy} />}
+      </div>
+      <Inspector desk={desk} sessionId={sessionId} busy={busy} plan={plan} last={lastUsage} live={liveUsage}
+        totals={totals} contextMessages={contextMessages} contextVersion={contextVersion}
+        todos={todos} clear={readOnly ? undefined : clearTodos} tools={activeTools} cancel={readOnly ? undefined : setCancelTarget}
+        configure={() => onOpenSettings('context')}
+        compact={readOnly || busy || editing || mock || !messages.length || guard.blocked || !commands.some(c=>c.name==='compact') ? undefined : () => {
+          if (!send('/compact', [], activeModel, effectivePermission)) toast.error('无法执行压缩，请检查连接');
+          else { stickToBottom.current = true; if (desk.overlay) desk.close(); }
+        }} />
       <PromptDialog
         open={cancelTarget !== null}
         onOpenChange={(open) => {
@@ -1216,5 +1255,6 @@ export function ChatView({
         }}
       />
     </div>
+    </WorkbenchContext.Provider>
   );
 }
