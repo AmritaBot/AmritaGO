@@ -1,11 +1,18 @@
-﻿import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
-  CircleAlertIcon,
-  CheckCircle2Icon,
+  ArrowLeftIcon,
+  BotIcon,
+  BoxesIcon,
+  BookOpenIcon,
+  BrainIcon,
+  CableIcon,
+  FolderIcon,
+  KeyboardIcon,
+  SlidersHorizontalIcon,
+  SparklesIcon,
+  WrenchIcon,
+  Settings2Icon,
   Loader2Icon,
-  PlugZapIcon,
-  RefreshCwIcon,
-  Trash2Icon,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -21,18 +28,17 @@ import {
   Dialog,
   DialogContent,
   DialogDescription,
-  DialogHeader,
+  DialogClose,
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { MCPPanel } from "./mcp-panel";
 import {
   api,
   type AgentPreset,
   type AppSettings,
-  type MCPServer,
   type MCPSource,
   type ModelOption,
   type Provider,
@@ -48,18 +54,74 @@ export type SettingsTab =
   | "agents"
   | "workspaces"
   | "behaviour"
+  | "context"
+  | "shortcuts"
   | "tools"
   | "core"
   | "skills"
   | "mcp"
   | "plugins";
 
-/**
- * Tab bodies scroll, the dialog does not. Scrolling the whole dialog would drag
- * the header and tab bar out of view; the Agent tab opts out of this because it
- * scrolls its own two panes.
- */
-const PANEL_SCROLL = "min-h-0 flex-1 overflow-y-auto pr-1";
+const sections = [
+  [
+    "providers",
+    "模型与服务商",
+    BoxesIcon,
+    "添加服务商，管理模型、密钥与回退。",
+  ],
+  ["agents", "Agent 预设", BotIcon, "设置指令、工作流和预设可使用的工具。"],
+  [
+    "behaviour",
+    "Agent 行为",
+    SlidersHorizontalIcon,
+    "控制每回合预算、超限处理和请求重试。",
+  ],
+  [
+    "context",
+    "上下文与记忆",
+    BrainIcon,
+    "选择历史消息的保留方式，平衡上下文容量与请求成本。",
+  ],
+  [
+    "tools",
+    "工具与权限",
+    WrenchIcon,
+    "管理工具执行时限和可用工具。会话权限与预设仍会限制实际调用。",
+  ],
+  [
+    "mcp",
+    "MCP 服务",
+    CableIcon,
+    "连接全局或项目专用的工具服务，仅在完全访问模式下可用。",
+  ],
+  [
+    "skills",
+    "技能",
+    BookOpenIcon,
+    "项目技能优先于用户技能。启用后，技能说明将加入系统提示词。",
+  ],
+  ["plugins", "插件", SparklesIcon, "管理已安装的扩展及其配置。"],
+  ["workspaces", "工作区", FolderIcon, "注册或切换本地项目目录。"],
+  [
+    "shortcuts",
+    "快捷键",
+    KeyboardIcon,
+    "在 macOS 上用 ⌘ 代替 Ctrl，使用 Option 代替 Alt。",
+  ],
+  ["core", "高级", Settings2Icon, "调整 AmritaCore 请求参数和兼容性选项。"],
+] as const;
+
+const shortcuts = [
+  ["命令面板", "Ctrl + K"],
+  ["打开设置", "Ctrl + ,"],
+  ["新建会话", "Ctrl + Alt + N"],
+  ["切换侧栏（非编辑区）", "Ctrl + B"],
+  ["切换终端", "Ctrl + `"],
+  ["关闭详情或设置", "Esc"],
+  ["发送消息，忙碌时加入队列", "Enter"],
+  ["立即插话", "Ctrl + Enter"],
+  ["换行", "Shift + Enter"],
+];
 
 /**
  * faskill's own knobs, which the app used to leave at library defaults.
@@ -195,7 +257,7 @@ export function SettingsDialog({
   const [activeModel, setActiveModel] = useState<string | null>(null);
   const [skills, setSkills] = useState<Skill[]>([]);
   const [skillDirs, setSkillDirs] = useState<string[]>([]);
-  const [servers, setServers] = useState<MCPServer[]>([]);
+
   const [agents, setAgents] = useState<AgentPreset[]>([]);
   const [workflows, setWorkflows] = useState<WorkflowSpec[]>([]);
   const [workspaceList, setWorkspaceList] = useState<Workspace[]>([]);
@@ -203,7 +265,8 @@ export function SettingsDialog({
   const [toolCatalog, setToolCatalog] = useState<ToolCatalogEntry[]>([]);
   const [mcpSources, setMcpSources] = useState<MCPSource[]>([]);
   const [loading, setLoading] = useState(false);
-  const [mcpDraft, setMcpDraft] = useState({ name: "", transport: "" });
+  const [, title, , description] =
+    sections.find(([name]) => name === activeTab) ?? sections[0];
 
   // Select the requested tab on every dialog open.
   useEffect(() => {
@@ -213,21 +276,14 @@ export function SettingsDialog({
   const reload = useCallback(async () => {
     setLoading(true);
     try {
-      const [
-        loadedSettings,
-        providerList,
-        skillList,
-        mcpList,
-        agentList,
-        wsList,
-      ] = await Promise.all([
-        api.getSettings(),
-        api.listProviders(),
-        api.listSkills(),
-        api.listMcp(),
-        api.listAgents(),
-        api.listWorkspaces(),
-      ]);
+      const [loadedSettings, providerList, skillList, agentList, wsList] =
+        await Promise.all([
+          api.getSettings(),
+          api.listProviders(),
+          api.listSkills(),
+          api.listAgents(),
+          api.listWorkspaces(),
+        ]);
       setSettings(loadedSettings);
       setProviders(providerList.providers);
       setModels(providerList.models);
@@ -236,7 +292,6 @@ export function SettingsDialog({
       setActiveModel(providerList.active);
       setSkills(skillList.skills);
       setSkillDirs(skillList.directories);
-      setServers(mcpList.servers);
       setWorkspaceList(wsList.workspaces);
       setActiveWorkspace(wsList.active);
       // Add the built-in fallback only when the agent list omits it.
@@ -259,52 +314,6 @@ export function SettingsDialog({
     if (open) void reload();
   }, [open, reload]);
 
-  const removeServer = async (name: string) => {
-    await api.deleteMcp(name);
-    toast.success(`已删除 MCP ${name}`);
-    await reload();
-  };
-
-  const toggleServer = async (name: string, enabled: boolean) => {
-    try {
-      await api.toggleMcp(name, enabled);
-      await reload();
-    } catch (error) {
-      toast.error(`操作失败：${String(error)}`);
-    }
-  };
-
-  const reconnectServer = async (name: string) => {
-    try {
-      const updated = await api.reconnectMcp(name);
-      if (updated.error) toast.error(`${name}: ${updated.error}`);
-      else toast.success(`${name} 已重连，${updated.tools.length} 个工具`);
-      await reload();
-    } catch (error) {
-      toast.error(`重连失败：${String(error)}`);
-    }
-  };
-
-  const addServer = async () => {
-    if (!mcpDraft.name.trim() || !mcpDraft.transport.trim()) {
-      toast.error("名称与传输地址不能为空");
-      return;
-    }
-    try {
-      const created = await api.saveMcp({
-        name: mcpDraft.name.trim(),
-        transport: mcpDraft.transport.trim(),
-        enabled: true,
-      });
-      if (created.error) toast.error(created.error);
-      else toast.success("MCP 服务器已添加并连接");
-      setMcpDraft({ name: "", transport: "" });
-      await reload();
-    } catch (error) {
-      toast.error(`添加失败：${String(error)}`);
-    }
-  };
-
   const toggleSkill = async (name: string, enabled: boolean) => {
     if (!settings) return;
     const current =
@@ -314,8 +323,11 @@ export function SettingsDialog({
     const next = enabled
       ? [...current, name]
       : current.filter((item) => item !== name);
-    const saved = await api.patchSettings({ enabled_skills: next });
-    setSettings(saved);
+    try {
+      setSettings(await api.patchSettings({ enabled_skills: next }));
+    } catch (error) {
+      toast.error(`修改技能失败：${String(error)}`);
+    }
   };
 
   const skillEnabled = (name: string) =>
@@ -324,274 +336,225 @@ export function SettingsDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      {/*
-        Full screen, not a floating card: these tabs hold editors (Markdown,
-        forms) that need the room, and on a phone a centred 85vh dialog leaves
-        nothing usable. It is a page you enter and leave.
-      */}
-      <DialogContent className="fixed inset-0 top-0 left-0 flex h-full max-h-none w-full max-w-none translate-x-0 translate-y-0 flex-col gap-4 overflow-hidden rounded-none border-0 p-4 sm:p-6">
-        <DialogHeader>
-          <DialogTitle>设置</DialogTitle>
-          <DialogDescription>
-            配置保存在 <code>~/.amrita</code>，API Key
-            加密存储；项目技能放在工作区的 <code>.amrita/skills</code>。
-          </DialogDescription>
-        </DialogHeader>
-
-        {loading && !settings ? (
-          <div className="flex items-center justify-center py-10 text-sm text-muted-foreground">
-            <Loader2Icon className="mr-2 size-4 animate-spin" />
-            加载中…
-          </div>
-        ) : (
-          <Tabs
-            value={activeTab}
-            onValueChange={(value) => setActiveTab(value as SettingsTab)}
-            className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col gap-4"
-          >
-            <TabsList
-              className={cn(
-                "w-full shrink-0",
-                // Let tabs scroll on phones instead of squeezing their labels.
-                "max-sm:h-auto max-sm:justify-start max-sm:overflow-x-auto",
-                "max-sm:[&_[role=tab]]:flex-none max-sm:[&_[role=tab]]:px-3 max-sm:[&_[role=tab]]:py-2 max-sm:[&_[role=tab]]:text-[15px]",
-              )}
+      <DialogContent
+        showClose={false}
+        className="fixed inset-0 top-0 left-0 h-dvh w-full max-w-none translate-x-0 translate-y-0 gap-0 overflow-hidden rounded-none border-0 bg-background p-0 md:flex-row data-[state=open]:animate-none"
+      >
+        <aside className="flex shrink-0 flex-col border-b border-border bg-muted/30 md:w-52 md:border-r md:border-b-0 lg:w-60">
+          <div className="flex items-center justify-between gap-2 p-3 md:flex-col md:items-start md:p-5">
+            <DialogClose asChild>
+              <Button size="sm" variant="ghost">
+                <ArrowLeftIcon />
+                返回对话
+              </Button>
+            </DialogClose>
+            <DialogTitle className="sr-only md:not-sr-only md:px-2 md:pt-3 md:text-lg">
+              设置
+            </DialogTitle>
+            <select
+              aria-label="设置分类"
+              value={activeTab}
+              className="min-w-0 rounded-md border bg-background px-3 py-2 text-sm md:hidden"
+              onChange={(event) =>
+                setActiveTab(event.target.value as SettingsTab)
+              }
             >
-              <TabsTrigger value="providers">模型</TabsTrigger>
-              <TabsTrigger value="agents">Agent</TabsTrigger>
-              <TabsTrigger value="workspaces">工作区</TabsTrigger>
-              <TabsTrigger value="behaviour">行为</TabsTrigger>
-              <TabsTrigger value="tools">工具</TabsTrigger>
-              <TabsTrigger value="core">核心配置</TabsTrigger>
-              <TabsTrigger value="skills">技能</TabsTrigger>
-              <TabsTrigger value="mcp">MCP</TabsTrigger>
-              <TabsTrigger value="plugins">插件</TabsTrigger>
-            </TabsList>
-
-            <TabsContent value="providers" className={PANEL_SCROLL}>
-              <ProviderPanel
-                providers={providers}
-                models={models}
-                protocols={protocols}
-                active={activeModel}
-                onReload={() => {
-                  void reload();
-                }}
-              />
-            </TabsContent>
-
-            <TabsContent
-              value="agents"
-              className="min-h-0 flex-1 overflow-hidden"
-            >
-              <AgentEditor
-                agents={agents}
-                workflows={workflows}
-                tools={toolCatalog}
-                mcp={mcpSources}
-                onChanged={() => {
-                  void reload();
-                }}
-              />
-            </TabsContent>
-
-            <TabsContent value="workspaces" className={PANEL_SCROLL}>
-              <WorkspacePanel
-                workspaces={workspaceList}
-                active={activeWorkspace}
-                onChanged={() => {
-                  void reload();
-                }}
-              />
-            </TabsContent>
-
-            <TabsContent value="behaviour" className={PANEL_SCROLL}>
-              {settings && (
-                <BehaviourPanel
-                  settings={settings}
-                  onSaved={(saved) => setSettings(saved)}
-                />
-              )}
-            </TabsContent>
-
-            <TabsContent value="tools" className="flex min-h-0 flex-1 flex-col">
-              {" "}
-              <ToolPool
-                onSaved={() => {
-                  void reload();
-                }}
-              />
-            </TabsContent>
-
-            <TabsContent value="core" className={PANEL_SCROLL}>
-              <CoreConfigEditor />
-            </TabsContent>
-
-            <TabsContent
-              value="skills"
-              className={cn(PANEL_SCROLL, "flex flex-col gap-2")}
-            >
-              {settings && (
-                <FaskillOptions settings={settings} onSaved={setSettings} />
-              )}
-              <div className="flex flex-col gap-1 text-xs text-muted-foreground">
-                <p>技能目录（工作区优先）：</p>
-                {skillDirs.map((dir) => (
-                  <code key={dir} className="break-all">
-                    {dir}
-                  </code>
-                ))}
-              </div>
-              {skills.map((skill) => (
-                <div
-                  key={skill.name}
-                  className="flex items-start justify-between gap-3 rounded-lg border border-border px-3 py-2"
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2 text-sm font-medium">
-                      {skill.name}
-                      <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                        {skill.scope === "workspace" ? "工作区" : "用户"}
-                      </span>
-                    </div>
-                    <div className="text-xs text-muted-foreground">
-                      {skill.description}
-                    </div>
-                  </div>
-                  <Switch
-                    checked={skillEnabled(skill.name)}
-                    title={
-                      skillEnabled(skill.name)
-                        ? `关闭 ${skill.name}：它的说明不再注入到系统提示词`
-                        : `启用 ${skill.name}：把它的说明注入到系统提示词`
-                    }
-                    onCheckedChange={(checked) =>
-                      toggleSkill(skill.name, checked)
-                    }
-                  />
-                </div>
+              {sections.map(([id, label]) => (
+                <option key={id} value={id}>
+                  {label}
+                </option>
               ))}
-              {skills.length === 0 && (
-                <p className="text-sm text-muted-foreground">还没有发现技能</p>
+            </select>
+          </div>
+          <nav
+            aria-label="设置分类"
+            className="hidden min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-3 pb-4 md:flex"
+          >
+            {sections.map(([id, label, Icon]) => (
+              <button
+                type="button"
+                key={id}
+                aria-current={activeTab === id ? "page" : undefined}
+                onClick={() => setActiveTab(id)}
+                className={cn(
+                  "flex items-center gap-3 rounded-lg px-3 py-2 text-left text-sm transition-colors hover:bg-muted",
+                  activeTab === id
+                    ? "bg-primary/10 font-medium text-primary"
+                    : "text-muted-foreground hover:text-foreground",
+                  (id === "tools" || id === "workspaces") && "mt-4",
+                )}
+              >
+                <Icon className="size-4" />
+                {label}
+              </button>
+            ))}
+          </nav>
+        </aside>
+        <section className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <header className="border-b px-4 py-4 md:px-8 md:py-6">
+            <h2 className="text-lg font-semibold">{title}</h2>
+            <DialogDescription className="mt-1 text-xs leading-relaxed">
+              {description}
+            </DialogDescription>
+          </header>
+          <div
+            key={activeTab}
+            className={cn(
+              "min-h-0 flex-1 px-4 py-5 md:px-8 md:py-6",
+              activeTab === "agents" ? "overflow-hidden" : "overflow-y-auto",
+            )}
+          >
+            <div
+              className={cn(
+                "mx-auto flex min-w-0 flex-col gap-5",
+                activeTab === "agents"
+                  ? "h-full"
+                  : activeTab === "providers"
+                    ? "max-w-6xl"
+                    : "max-w-4xl",
               )}
-            </TabsContent>
-
-            <TabsContent
-              value="mcp"
-              className={cn(PANEL_SCROLL, "flex flex-col gap-3")}
             >
-              {servers.map((server) => (
-                <div
-                  key={server.name}
-                  className="flex flex-col gap-1 rounded-lg border border-border px-3 py-2"
+              {loading && !settings ? (
+                <Loader2Icon className="mx-auto size-5 animate-spin" />
+              ) : activeTab === "providers" ? (
+                <ProviderPanel
+                  providers={providers}
+                  models={models}
+                  protocols={protocols}
+                  active={activeModel}
+                  onReload={reload}
+                />
+              ) : activeTab === "agents" ? (
+                <AgentEditor
+                  agents={agents}
+                  workflows={workflows}
+                  tools={toolCatalog}
+                  mcp={mcpSources}
+                  onChanged={() => {
+                    void reload();
+                  }}
+                />
+              ) : activeTab === "workspaces" ? (
+                <WorkspacePanel
+                  workspaces={workspaceList}
+                  active={activeWorkspace}
+                  onChanged={() => {
+                    void reload();
+                  }}
+                />
+              ) : activeTab === "context" ||
+                activeTab === "behaviour" ||
+                activeTab === "core" ? (
+                <CoreConfigEditor
+                  page={activeTab}
+                  activeModel={models.find(
+                    (model) => model.key === activeModel,
+                  )}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2 text-sm font-medium">
-                        {server.connected ? (
-                          <CheckCircle2Icon className="size-3.5 text-emerald-500" />
-                        ) : (
-                          <CircleAlertIcon className="size-3.5 text-muted-foreground" />
-                        )}
-                        <span className="truncate">{server.name}</span>
-                      </div>
-                      <div className="truncate text-xs text-muted-foreground">
-                        {server.transport}
-                      </div>
+                  {settings && activeTab !== "core" && (
+                    <BehaviourPanel
+                      section={activeTab}
+                      settings={settings}
+                      onSaved={setSettings}
+                    />
+                  )}
+                </CoreConfigEditor>
+              ) : activeTab === "tools" ? (
+                <>
+                  {settings && (
+                    <BehaviourPanel
+                      section="tools"
+                      settings={settings}
+                      onSaved={setSettings}
+                    />
+                  )}
+                  <ToolPool onSaved={() => void reload()} />
+                </>
+              ) : activeTab === "shortcuts" ? (
+                <dl className="divide-y">
+                  {shortcuts.map(([label, key]) => (
+                    <div
+                      key={label}
+                      className="flex items-center justify-between gap-3 py-4 text-sm"
+                    >
+                      <dt>{label}</dt>
+                      <dd>
+                        <kbd className="whitespace-nowrap rounded border bg-muted px-2 py-1 text-xs">
+                          {key}
+                        </kbd>
+                      </dd>
                     </div>
-                    <div className="flex shrink-0 items-center gap-1">
+                  ))}
+                </dl>
+              ) : activeTab === "skills" ? (
+                <>
+                  {settings && (
+                    <FaskillOptions settings={settings} onSaved={setSettings} />
+                  )}
+                  <div className="flex flex-col gap-1 text-xs text-muted-foreground">
+                    <p>技能目录（工作区优先）：</p>
+                    {skillDirs.map((dir) => (
+                      <code key={dir} className="break-all">
+                        {dir}
+                      </code>
+                    ))}
+                  </div>
+                  {skills.map((skill) => (
+                    <div
+                      key={skill.name}
+                      className="flex items-start justify-between gap-3 rounded-lg border border-border px-3 py-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 text-sm font-medium">
+                          {skill.name}
+                          <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                            {skill.scope === "workspace" ? "工作区" : "用户"}
+                          </span>
+                        </div>
+                        <div className="text-xs text-muted-foreground">
+                          {skill.description}
+                        </div>
+                      </div>
                       <Switch
-                        checked={server.enabled}
+                        checked={skillEnabled(skill.name)}
                         title={
-                          server.enabled
-                            ? "停止这个 MCP 服务器，并回收它提供的工具"
-                            : "连接这个 MCP 服务器，把它的工具加进工具池"
+                          skillEnabled(skill.name)
+                            ? `关闭 ${skill.name}：它的说明不再注入到系统提示词`
+                            : `启用 ${skill.name}：把它的说明注入到系统提示词`
                         }
                         onCheckedChange={(checked) =>
-                          toggleServer(server.name, checked)
+                          toggleSkill(skill.name, checked)
                         }
                       />
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        onClick={() => reconnectServer(server.name)}
-                        aria-label="重连"
-                      >
-                        <RefreshCwIcon className="size-3.5" />
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        onClick={() => removeServer(server.name)}
-                        aria-label="删除"
-                      >
-                        <Trash2Icon className="size-3.5" />
-                      </Button>
                     </div>
-                  </div>
-                  {server.error && (
-                    <p className="break-all text-xs text-destructive">
-                      {server.error}
+                  ))}
+                  {skills.length === 0 && (
+                    <p className="text-sm text-muted-foreground">
+                      还没有发现技能
                     </p>
                   )}
-                  {server.tools.length > 0 && (
-                    <p className="text-xs text-muted-foreground">
-                      工具：{server.tools.join(", ")}
-                    </p>
-                  )}
-                </div>
-              ))}
-
-              <div className="grid grid-cols-1 gap-2 rounded-lg border border-dashed border-border p-3">
-                <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="mcp-name">名称</Label>
-                  <Input
-                    id="mcp-name"
-                    value={mcpDraft.name}
-                    onChange={(event) =>
-                      setMcpDraft((prev) => ({
-                        ...prev,
-                        name: event.target.value,
-                      }))
-                    }
-                    placeholder="filesystem"
-                  />
-                </div>
-                <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="mcp-transport">传输地址</Label>
-                  <Input
-                    id="mcp-transport"
-                    value={mcpDraft.transport}
-                    onChange={(event) =>
-                      setMcpDraft((prev) => ({
-                        ...prev,
-                        transport: event.target.value,
-                      }))
-                    }
-                    placeholder='stdio://["npx","-y","@modelcontextprotocol/server-filesystem","."]'
-                  />
-                </div>
-                <Button onClick={addServer} className="justify-self-end">
-                  <PlugZapIcon />
-                  添加并连接
-                </Button>
-              </div>
-            </TabsContent>
-
-            <TabsContent value="plugins" className={PANEL_SCROLL}>
-              <PluginPanel
-                debug={settings?.debug ?? false}
-                onDebugChange={async (value) => {
-                  const saved = await api.patchSettings({ debug: value });
-                  setSettings(saved);
-                  toast.success(
-                    value ? "已开启开发者模式" : "已关闭开发者模式",
-                  );
-                }}
-              />
-            </TabsContent>
-          </Tabs>
-        )}
+                </>
+              ) : activeTab === "mcp" ? (
+                <MCPPanel
+                  workspaces={workspaceList}
+                  activeWorkspace={activeWorkspace}
+                  onChanged={reload}
+                />
+              ) : (
+                <PluginPanel
+                  debug={settings?.debug ?? false}
+                  onDebugChange={async (value) => {
+                    const saved = await api.patchSettings({ debug: value });
+                    setSettings(saved);
+                    toast.success(
+                      value ? "已开启开发者模式" : "已关闭开发者模式",
+                    );
+                  }}
+                />
+              )}
+            </div>
+          </div>
+        </section>
       </DialogContent>
     </Dialog>
   );

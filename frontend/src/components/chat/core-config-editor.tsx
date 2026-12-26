@@ -29,7 +29,12 @@ import { Button } from "@/components/ui/button";
 import { InfoHint } from "@/components/ui/info-hint";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
-import { api, type CoreConfig, type CoreConfigField } from "@/lib/api";
+import {
+  api,
+  type CoreConfig,
+  type CoreConfigField,
+  type ModelOption,
+} from "@/lib/api";
 import { cn } from "@/lib/utils";
 
 /** Group dotted paths by their first segment so the form has sections. */
@@ -45,6 +50,7 @@ function groupFields(fields: CoreConfigField[]) {
 }
 
 const GROUP_LABELS: Record<string, string> = {
+  response: "请求性能",
   llm: "模型请求",
   function_config: "工具与函数调用",
   builtin: "内置 Agent",
@@ -101,8 +107,8 @@ interface TuningSpec {
 const TUNING: TuningSpec[] = [
   {
     path: "function_config.agent_tool_call_limit",
-    label: "工具调用轮数上限",
-    hint: "一轮工具调用的总次数。调小会让多步骤任务在中途被硬性中断。",
+    label: "Agent 每回合最大轮数",
+    hint: "一次迭代可调用多个工具。达到上限后，按「行为」设置收尾或询问是否继续。轮数越多，潜在费用越高。",
     kind: "number",
     min: 1,
     max: 200,
@@ -119,24 +125,23 @@ const TUNING: TuningSpec[] = [
   },
   {
     path: "llm.compaction_trigger_ratio",
-    label: "压缩触发比例",
-    hint: "上下文用到这个比例就开始折叠早期消息。设得太大，可能还没压缩就超限了。",
+    label: "上下文管理触发比例",
+    hint: "达到窗口的这个比例后，按策略生成摘要或滑动裁剪。剩余空间留给下一次输入和工具结果。",
     kind: "percent",
   },
   {
     path: "llm.slide_target_ratio",
-    label: "压缩后保留比例",
-    hint: "折叠后保留多少上下文。设得太小，模型会丢掉任务前提。",
+    label: "滑动裁剪目标比例",
+    hint: "仅 slide 生效。裁掉最早的消息，将历史缩到窗口的这个比例，不生成摘要。必须低于触发比例。",
     kind: "percent",
   },
   {
-    path: "llm.memory_length_limit",
-    label: "历史消息条数上限",
-    hint: "超过这个条数的历史不再进入请求，Agent 会「忘记」更早的对话。",
+    path: "llm.compaction_max_tokens",
+    label: "摘要最低输出预算",
+    hint: "仅 compact 生效。保留最近一轮原文，把更早的历史折叠成摘要。模型预设的输出预算更高时沿用预设，0 表示不调整。",
     kind: "number",
     min: 0,
-    max: 2000,
-    unit: "条",
+    unit: "Token",
   },
   {
     path: "function_config.use_minimal_context",
@@ -154,33 +159,150 @@ const TUNING: TuningSpec[] = [
 
 const TUNING_PATHS = new Set(TUNING.map((item) => item.path));
 
-function CoreTuning({
+type Page = "behaviour" | "context" | "core";
+function fieldPage(path: string): Page {
+  if (
+    [
+      "llm.context_strategy",
+      "llm.compaction_trigger_ratio",
+      "llm.slide_target_ratio",
+      "llm.compaction_max_tokens",
+      "llm.enable_overflow_recovery",
+      "llm.session_tokens_windows",
+      "function_config.use_minimal_context",
+    ].includes(path)
+  )
+    return "context";
+  if (
+    [
+      "function_config.agent_tool_call_limit",
+      "function_config.agent_tool_parallel_limit",
+      "function_config.agent_step_token_budget",
+      "function_config.agent_middle_message",
+    ].includes(path)
+  )
+    return "behaviour";
+  return "core";
+}
+
+function ContextStrategy({
   values,
   onChange,
-  onSave,
-  saving,
-  dirty,
+  model,
 }: {
   values: Record<string, unknown>;
   onChange: (path: string, value: unknown) => void;
-  onSave: () => void;
-  saving: boolean;
-  dirty: boolean;
+  model?: ModelOption;
 }) {
-  const rows = TUNING.filter((item) => values[item.path] !== undefined);
+  const strategy = values["llm.context_strategy"];
+  const ratio = Number(values["llm.compaction_trigger_ratio"]);
+  const target = Number(values["llm.slide_target_ratio"]);
+  const size =
+    model?.max_context || Number(values["llm.session_tokens_windows"]);
+  const threshold = Math.floor(size * ratio);
+  return (
+    <section className="space-y-4">
+      <div className="grid gap-2 sm:grid-cols-3">
+        {[
+          [
+            "compact",
+            "智能摘要",
+            "概括早期内容，保留最近一轮原文。会额外请求模型。",
+          ],
+          ["slide", "滑动裁剪", "删除最早的内容，不额外请求模型。"],
+          ["none", "不自动管理", "不压缩或裁剪，窗口满后请求可能失败。"],
+        ].map(([key, title, detail]) => (
+          <button
+            key={key}
+            type="button"
+            aria-pressed={strategy === key}
+            onClick={() => onChange("llm.context_strategy", key)}
+            className={cn(
+              "flex flex-col gap-1 rounded-lg border p-3 text-left",
+              strategy === key
+                ? "border-primary bg-primary/5"
+                : "hover:bg-muted/50",
+            )}
+          >
+            <span className="font-medium text-sm">{title}</span>
+            <span className="text-xs leading-relaxed text-muted-foreground">
+              {detail}
+            </span>
+          </button>
+        ))}
+      </div>
+      {strategy !== "none" && size > 0 && (
+        <div className="space-y-2 rounded-lg bg-muted/40 p-4 text-xs">
+          <div className="flex flex-wrap justify-between gap-1">
+            <span>
+              {model?.max_context ? model.label : "默认窗口"} ·{" "}
+              {size.toLocaleString()} Token
+            </span>
+            <span>触发阈值 {Math.round(ratio * 100)}%</span>
+          </div>
+          <div
+            className="flex h-2.5 overflow-hidden rounded-full bg-muted"
+            aria-hidden="true"
+          >
+            <div
+              className="flex bg-primary/50"
+              style={{ width: `${ratio * 100}%` }}
+            >
+              {strategy === "slide" && (
+                <span
+                  className="bg-primary"
+                  style={{ width: `${Math.min(100, (target / ratio) * 100)}%` }}
+                />
+              )}
+            </div>
+          </div>
+          <div className="flex flex-wrap justify-between gap-1 text-muted-foreground">
+            <span>
+              约 {threshold.toLocaleString()} 时触发
+              {strategy === "slide" &&
+                `，裁至约 ${Math.floor(size * target).toLocaleString()}`}
+            </span>
+            <span>预留 {(size - threshold).toLocaleString()} Token</span>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function CoreTuning({
+  page,
+  values,
+  onDefaults,
+  onChange,
+  saving,
+}: {
+  page: Page;
+  values: Record<string, unknown>;
+  onDefaults: () => void;
+  onChange: (path: string, value: unknown) => void;
+  saving: boolean;
+}) {
+  const strategy = values["llm.context_strategy"];
+  const rows = TUNING.filter(({ path }) => {
+    if (values[path] === undefined || fieldPage(path) !== page) return false;
+    if (path === "llm.compaction_max_tokens") return strategy === "compact";
+    if (path === "llm.slide_target_ratio") return strategy === "slide";
+    if (strategy === "none" && path.startsWith("llm.")) return false;
+    return true;
+  });
   if (rows.length === 0) return null;
   return (
     <section className="flex flex-col gap-3 rounded-lg border border-border p-3">
       <div className="flex items-center justify-between gap-2">
-        <h3 className="text-sm font-medium">常用设置</h3>
+        <h3 className="mr-auto text-sm font-medium">常用设置</h3>
         <Button
           size="sm"
-          variant="outline"
-          disabled={saving || !dirty}
-          onClick={onSave}
+          variant="ghost"
+          disabled={saving}
+          onClick={onDefaults}
         >
-          {saving ? <Loader2Icon className="animate-spin" /> : <SaveIcon />}
-          保存
+          恢复常用默认值
         </Button>
       </div>
       <div className="grid gap-3 sm:grid-cols-2">
@@ -201,6 +323,7 @@ function CoreTuning({
                 </div>
                 <Switch
                   id={id}
+                  aria-label={item.label}
                   checked={Boolean(value)}
                   onCheckedChange={(checked) => onChange(item.path, checked)}
                 />
@@ -226,8 +349,20 @@ function CoreTuning({
                 <input
                   id={id}
                   type="range"
-                  min={10}
-                  max={99}
+                  aria-label={item.label}
+                  aria-valuetext={`${percent}%`}
+                  min={item.path === "llm.slide_target_ratio" ? 1 : 2}
+                  max={
+                    item.path === "llm.slide_target_ratio"
+                      ? Math.max(
+                          1,
+                          Math.ceil(
+                            Number(values["llm.compaction_trigger_ratio"]) *
+                              100,
+                          ) - 1,
+                        )
+                      : 100
+                  }
                   step={1}
                   value={percent}
                   onChange={(event) =>
@@ -256,7 +391,9 @@ function CoreTuning({
                   min={item.min}
                   max={item.max}
                   step={item.step ?? 1}
-                  value={Number.isFinite(numeric) ? numeric : ""}
+                  value={
+                    value != null && Number.isFinite(numeric) ? numeric : ""
+                  }
                   onChange={(event) =>
                     onChange(
                       item.path,
@@ -284,7 +421,15 @@ function CoreTuning({
   );
 }
 
-export function CoreConfigEditor() {
+export function CoreConfigEditor({
+  page,
+  activeModel,
+  children,
+}: {
+  page: Page;
+  activeModel?: ModelOption;
+  children?: React.ReactNode;
+}) {
   const [config, setConfig] = useState<CoreConfig | null>(null);
   const [draft, setDraft] = useState<Record<string, unknown>>({});
   const [errors, setErrors] = useState<FieldError[]>([]);
@@ -320,7 +465,16 @@ export function CoreConfigEditor() {
   }, [config, draft]);
 
   const setValue = (path: string, value: unknown) => {
-    setDraft((prev) => ({ ...prev, [path]: value }));
+    setDraft((prev) => {
+      const next = { ...prev, [path]: value };
+      // Core validates both ratios, including the hidden slide target.
+      if (
+        path === "llm.compaction_trigger_ratio" &&
+        Number(value) <= Number(prev["llm.slide_target_ratio"])
+      )
+        next["llm.slide_target_ratio"] = Number(value) / 2;
+      return next;
+    });
     setErrors((prev) => prev.filter((err) => err.field !== path));
   };
 
@@ -328,8 +482,21 @@ export function CoreConfigEditor() {
     if (!config) return;
     setSaving(true);
     try {
-      const updated = await api.saveCoreConfig(draft, config.hash);
-      setConfig({ ...config, values: updated.values, hash: updated.hash });
+      const changed = Object.fromEntries(
+        Object.entries(draft).filter(
+          ([key, value]) => config.values[key] !== value,
+        ),
+      );
+      const updated = await api.saveCoreConfig(changed, config.hash);
+      setConfig({
+        ...config,
+        values: updated.values,
+        hash: updated.hash,
+        fields: config.fields.map((field) =>
+          field.path in changed ? { ...field, source: "file" } : field,
+        ),
+        missing: config.missing?.filter((key) => !(key in changed)),
+      });
       setDraft(updated.values);
       setErrors([]);
       toast.success("配置已保存");
@@ -346,21 +513,29 @@ export function CoreConfigEditor() {
   const safeFields = useMemo(
     () =>
       (config?.fields ?? []).filter(
-        (field) => !field.unsafe && !TUNING_PATHS.has(field.path),
+        (field) =>
+          fieldPage(field.path) === page &&
+          (!field.unsafe || page !== "core") &&
+          field.path !== "llm.context_strategy" &&
+          !TUNING_PATHS.has(field.path),
       ),
-    [config],
+    [config, page],
   );
   const unsafeFields = useMemo(
     () =>
       (config?.fields ?? []).filter(
-        (field) => field.unsafe && !TUNING_PATHS.has(field.path),
+        (field) =>
+          page === "core" &&
+          fieldPage(field.path) === page &&
+          field.unsafe &&
+          !TUNING_PATHS.has(field.path),
       ),
-    [config],
+    [config, page],
   );
   // Tuning rows count as unsafe so the warning strip appears when they change.
   const allUnsafe = useMemo(
     () => (config?.fields ?? []).filter((field) => field.unsafe),
-    [config],
+    [config, page],
   );
   const unsafeTouched = useMemo(() => {
     if (!config) return 0;
@@ -370,7 +545,7 @@ export function CoreConfigEditor() {
   }, [config, draft, allUnsafe]);
 
   /** Keys the installed AmritaCore no longer knows about. */
-  const removed = config?.removed ?? [];
+  const removed = page === "core" ? (config?.removed ?? []) : [];
   const prune = async () => {
     setPruning(true);
     try {
@@ -401,16 +576,32 @@ export function CoreConfigEditor() {
 
   return (
     <div className="flex flex-col gap-4">
-      <p className="text-xs text-muted-foreground">
-        保存后写入 <code>~/.amrita/core.json</code>，重启后仍然生效。
-      </p>
+      <p className="text-xs text-muted-foreground">保存后从下一轮起生效。</p>
 
+      {page === "context" && (
+        <ContextStrategy
+          values={draft}
+          onChange={setValue}
+          model={activeModel}
+        />
+      )}
       <CoreTuning
+        page={page}
         values={draft}
+        onDefaults={() => {
+          const defaults = Object.fromEntries(
+            config.fields
+              .filter(
+                (field) =>
+                  fieldPage(field.path) === page &&
+                  TUNING_PATHS.has(field.path),
+              )
+              .map((field) => [field.path, field.default]),
+          );
+          setDraft((prev) => ({ ...prev, ...defaults }));
+        }}
         onChange={setValue}
-        onSave={() => void save()}
         saving={saving}
-        dirty={dirty}
       />
 
       {removed.length > 0 && (
@@ -430,7 +621,7 @@ export function CoreConfigEditor() {
               variant="outline"
               size="sm"
               onClick={prune}
-              disabled={pruning}
+              disabled={pruning || saving || dirty}
             >
               {pruning ? <Loader2Icon className="animate-spin" /> : null}
               清理
@@ -460,12 +651,14 @@ export function CoreConfigEditor() {
         </section>
       )}
 
-      {(config.missing?.length ?? 0) > 0 && removed.length === 0 && (
-        <p className="text-[11px] text-muted-foreground">
-          有 {config.missing?.length}{" "}
-          项没有写进配置文件，正在使用当前版本的默认值（下方标有 「默认」）。
-        </p>
-      )}
+      {page === "core" &&
+        (config.missing?.length ?? 0) > 0 &&
+        removed.length === 0 && (
+          <p className="text-[11px] text-muted-foreground">
+            有 {config.missing?.length}{" "}
+            项没有写进配置文件，正在使用当前版本的默认值（下方标有 「默认」）。
+          </p>
+        )}
 
       {groupFields(safeFields).map(([group, fields]) => (
         <section key={group} className="flex flex-col gap-3">
@@ -499,7 +692,7 @@ export function CoreConfigEditor() {
               <TriangleAlertIcon className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" />
               <span className="min-w-0 flex-1">
                 <span className="flex items-center gap-2 text-sm font-medium">
-                  Unsafe
+                  影响运行行为的选项
                   <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-400">
                     {unsafeFields.length} 项
                   </span>
@@ -510,7 +703,7 @@ export function CoreConfigEditor() {
                   )}
                 </span>
                 <span className="mt-1 block text-[11px] leading-relaxed text-muted-foreground">
-                  改错不会报错，只会让 Agent 看起来变笨。
+                  修改前请确认工具、推理及校验方式适合当前模型。
                 </span>
               </span>
               <ChevronDownIcon
@@ -564,6 +757,11 @@ export function CoreConfigEditor() {
         </section>
       )}
 
+      {errors.map((error, index) => (
+        <p className="text-xs text-destructive" key={index}>
+          {error.message}
+        </p>
+      ))}
       <div className="flex items-center justify-between border-t border-border pt-3">
         <Button variant="ghost" size="sm" onClick={() => void reload()}>
           <RotateCcwIcon className="size-3.5" />
@@ -578,6 +776,8 @@ export function CoreConfigEditor() {
           保存
         </Button>
       </div>
+      {!(page === "context" && draft["llm.context_strategy"] === "none") &&
+        children}
     </div>
   );
 }
