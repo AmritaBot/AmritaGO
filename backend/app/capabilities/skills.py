@@ -217,8 +217,7 @@ def core_tool_data() -> list[ToolData]:
     """Snapshot of AmritaCore's registered tools.
 
     `get_tools` runs each tool's `enable_if` predicate, which reads the
-    global config; before `minimal_init` that raises, so fall back to the raw
-    registry in that case.
+    global config; before `minimal_init` skip tools with unknown availability.
 
     The schemas are passed through untouched. What a tool *means* is the
     provider's contract, and rewriting its description would make the prompt
@@ -228,8 +227,8 @@ def core_tool_data() -> list[ToolData]:
     try:
         global_tools = ToolsManager().get_tools()
     except RuntimeError:
-        global_tools = ToolsManager()._models
-    return list(global_tools.values())
+        return []
+    return [tool.model_copy(deep=True) for tool in global_tools.values()]
 
 
 def skill_tool_data(

@@ -7,19 +7,23 @@ global switch. Nothing is registered into AmritaCore's global managers.
 
 from __future__ import annotations
 
+import asyncio
 import fnmatch
+import re
+from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, cast
 
 from amrita_core.tools.manager import MultiToolsManager
-from amrita_core.tools.mcp import MCPClient, MultiClientManager
+from amrita_core.tools.mcp import MultiClientManager
 from amrita_core.tools.models import ToolContext, ToolData
 from amrita_sense.logging import logger
 
 from app.capabilities.mcp_runtime import RUNTIME as MCP
 from app.capabilities.permissions import ACCESS_MODES, narrow, tool_allowed_for_mode
 from app.capabilities.skills import SkillInfo, discover_skills_sync
+from app.core.workspaces import tool_workspace
 from app.plugins import PLUGINS, MCPDeclaration, PluginInfo
 from app.runtime.workflows import WORKFLOWS, WorkflowSpec
 
@@ -36,6 +40,8 @@ class MCPSource:
     enabled: bool
     connected: bool
     tools: tuple[str, ...] = ()
+    server_id: str = ""
+    workspace: str | None = None
 
     def to_public(self) -> dict[str, Any]:
         return {
@@ -44,6 +50,9 @@ class MCPSource:
             "enabled": self.enabled,
             "connected": self.connected,
             "tools": list(self.tools),
+            "id": self.server_id,
+            "workspace": self.workspace,
+            "scope": "workspace" if self.workspace else "global",
         }
 
 
@@ -111,7 +120,10 @@ class CapabilityCatalog:
     # Effective access mode for this run (readonly / workspace / full).
     access_mode: str = "workspace"
     session_id: str | None = None
+    # Delegated runs can only instantiate the built-in file reader factory.
+    delegated: bool = False
     _tools: MultiToolsManager | None = field(default=None, repr=False)
+    _mcp_owners: dict[str, tuple[str, MultiClientManager]] = field(default_factory=dict, repr=False)
 
     @classmethod
     async def collect(
@@ -132,7 +144,7 @@ class CapabilityCatalog:
             requested_access,
         )
         skills = tuple(await _discover_skills())
-        declared = _mcp_declarations()
+        declared = _mcp_declarations(settings.active_workspace)
         sources = tuple(
             MCPSource(
                 name=item.name,
@@ -140,6 +152,8 @@ class CapabilityCatalog:
                 enabled=item.enabled,
                 connected=item.connected,
                 tools=item.tools,
+                server_id=item.server_id,
+                workspace=item.workspace,
             )
             for item in declared
         )
@@ -153,23 +167,56 @@ class CapabilityCatalog:
         )
 
     def allowed_mcp(self) -> list[MCPSource]:
+        if self.access_mode != "full" or self.delegated:
+            return []
         settings = self.settings
         globally_enabled = set(settings.enabled_mcp or [])
         out: list[MCPSource] = []
         for source in self.mcp:
             if not source.enabled:
                 continue
-            if globally_enabled and source.name not in globally_enabled:
+            # Historic names authorize global servers only, never a project override.
+            if (
+                globally_enabled
+                and source.server_id not in globally_enabled
+                and (source.workspace is not None or source.name not in globally_enabled)
+            ):
                 continue
             out.append(source)
         return out
+
+    def pending_mcp(self) -> dict[str, asyncio.Task[None]]:
+        if self.agent and self.agent.tools == []:
+            return {}
+        return MCP.pending({source.server_id for source in self.allowed_mcp()})
+
+    def _mcp_names(self, taken: set[str]):
+        """Resolve collisions without changing Core's wrapper for the remote name."""
+        counts = Counter(
+            name for source in self.mcp if not source.workspace for name in source.tools
+        )
+        used = set(taken) | set(counts)
+        for source in self.mcp:
+            for original in source.tools:
+                name = original
+                if source.workspace or counts[name] > 1 or name in taken:
+                    prefix = f"ws_{source.server_id[:8]}_" if source.workspace else ""
+                    base = re.sub(r"[^a-zA-Z0-9_-]", "_", f"mcp_{prefix}{source.name}_{original}")[
+                        :60
+                    ]
+                    name = base
+                    i = 1
+                    while name in used:
+                        i += 1
+                        name = f"{base}_{i}"
+                    used.add(name)
+                yield source, original, name
 
     def build_tools(self) -> MultiToolsManager:
         if self._tools is not None:
             return self._tools
 
         manager = MultiToolsManager()
-        declared_mcp_names = {tool_name for source in self.mcp for tool_name in source.tools}
         context = ToolBuildContext(
             settings=self.settings,
             agent=self.agent,
@@ -179,6 +226,21 @@ class CapabilityCatalog:
             session_id=self.session_id,
         )
         for source in PLUGINS.snapshot.tool_sources:
+            if self.delegated and (
+                source.name != "files"
+                or getattr(source.build, "__module__", "") != "app.plugins.files"
+            ):
+                continue
+            # Do not invoke third-party factories in a restricted run, even if
+            # they registered under a built-in source name.
+            if self.access_mode != "full" and getattr(source.build, "__module__", "") not in {
+                "app.plugins.builtin",
+                "app.plugins.files",
+                "app.plugins.todos",
+                "app.plugins.shell",
+                "app.plugins.subagents",
+            }:
+                continue
             try:
                 produced = source.build(context)
             except Exception as exc:
@@ -188,9 +250,9 @@ class CapabilityCatalog:
                 continue
             for tool in produced:
                 name = tool.data.function.name
-                if source.name == "core" and name in declared_mcp_names:
+                if self.delegated and (not self.agent or not self.agent.tool_allowed(name)):
                     continue
-                if not tool_allowed_for_mode(name, self.access_mode):
+                if not tool_allowed_for_mode(name, self.access_mode, source.name):
                     continue
                 # Switched off globally; the filter lives on the copy being built.
                 if tool_disabled(self.settings, name):
@@ -200,19 +262,34 @@ class CapabilityCatalog:
                         _bind_run_context(tool, self.settings, self.session_id, self.access_mode)
                     )
 
-        for source in self.allowed_mcp():
-            for tool in _mcp_tools(source):
-                name = tool.data.function.name
-                if not tool_allowed_for_mode(name, self.access_mode):
-                    continue
-                if tool_disabled(self.settings, name):
-                    continue
-                if not manager.has_tool(name):
-                    manager.register_tool(tool)
+        allowed = self.allowed_mcp()
+        for source, original, name in self._mcp_names(set(manager.get_tools())):
+            if source not in allowed or not source.connected:
+                continue
+            key = source.server_id or source.name
+            entry = MCP.get(key)
+            owner = MCP.manager_for(key)
+            if (
+                owner is None
+                or entry is None
+                or entry.workspace != source.workspace
+                or entry.name != source.name
+                or entry.transport != source.transport
+                or original not in entry.tools
+                or tool_disabled(self.settings, name)
+                or tool_disabled(self.settings, original)
+            ):
+                continue
+            tool = owner.tools_manager.get_tool(original)
+            if tool is not None:
+                wrapped = tool.model_copy(deep=True)
+                wrapped.data.function.name = name
+                manager.register_tool(wrapped)
+                self._mcp_owners[name] = (key, owner)
 
         if self.agent is not None:
-            for name in list(manager._models):
-                if manager.has_tool(name) and not self.agent.tool_allowed(name):
+            for name in manager.get_tools():
+                if not self.agent.tool_allowed(name):
                     manager.disable_tool(name)
 
         self._tools = manager
@@ -220,21 +297,21 @@ class CapabilityCatalog:
 
     def build_mcp_view(self, tools: MultiToolsManager | None = None) -> MultiClientManager:
         manager = MultiClientManager(tools_manager=tools or self.build_tools())
-        global_manager = MCP.manager
-        for source in self.allowed_mcp():
-            client = global_manager.script_to_clients.get(source.transport)
+        if self.access_mode != "full":
+            return manager
+        for name, (server, owner) in self._mcp_owners.items():
+            if not manager.tools_manager.has_tool(name):
+                continue
+            if MCP.manager_for(server) is not owner:
+                continue
+            entry = MCP.get(server)
+            client = owner.get_client_by_name(entry.name) if owner and entry else None
             if client is None:
                 continue
-            manager.clients.append(client)
-            manager.script_to_clients[source.transport] = client
-        clients = {id(client) for client in manager.clients}
-        for name, owner in global_manager.name_to_clients.items():
-            if id(owner) in clients:
-                manager.name_to_clients[name] = owner
-        for origin, remapped in global_manager.tools_remapping.items():
-            manager.tools_remapping[origin] = remapped
-        for remapped, origin in global_manager.reversed_remappings.items():
-            manager.reversed_remappings[remapped] = origin
+            if manager.get_client_by_name(client.name) is None:
+                manager.register_only(client=client)
+                manager.script_to_clients[client.name] = client
+            manager.name_to_clients[name] = client
         return manager
 
     def tool_catalog(self) -> list[dict[str, Any]]:
@@ -255,7 +332,6 @@ class CapabilityCatalog:
         )
         seen: set[str] = set()
         out: list[dict[str, Any]] = []
-        declared_mcp_names = {tool_name for source in self.mcp for tool_name in source.tools}
         for source in PLUGINS.snapshot.tool_sources:
             try:
                 produced = source.build(context)
@@ -263,18 +339,15 @@ class CapabilityCatalog:
                 continue
             for tool in produced:
                 schema = tool.data.function
-                if source.name == "core" and schema.name in declared_mcp_names:
-                    continue
                 if schema.name in seen:
                     continue
                 seen.add(schema.name)
                 out.append(self._describe_tool(schema.name, schema.description, source.name))
-        for source in self.mcp:
-            for name in source.tools:
-                if name in seen:
-                    continue
-                seen.add(name)
-                out.append(self._describe_tool(name, "", f"mcp:{source.name}"))
+        for source, original, name in self._mcp_names(seen):
+            item = self._describe_tool(name, "", f"mcp:{source.name}")
+            if tool_disabled(self.settings, original):
+                item["enabled"] = False
+            out.append(item)
         out.sort(key=lambda item: item["name"])
         return out
 
@@ -290,7 +363,7 @@ class CapabilityCatalog:
             "preset_allowed": agent.tool_allowed(name) if agent is not None else True,
             "preset_pinned": bool(agent is not None and agent.tools is not None),
             # The current access mode alone would refuse it.
-            "mode_allowed": tool_allowed_for_mode(name, self.access_mode),
+            "mode_allowed": tool_allowed_for_mode(name, self.access_mode, source),
         }
 
     def tool_tree(self) -> dict[str, Any]:
@@ -373,12 +446,12 @@ class CapabilityCatalog:
         }
 
     def tool_count(self) -> int:
-        return len(self.build_tools()._models)
+        return len(self.build_tools().get_tools())
 
     def allowed_tools(self) -> list[str]:
         """Tool names the active preset actually keeps enabled."""
         manager = self.build_tools()
-        return sorted(name for name in manager._models if manager.has_tool(name))
+        return sorted(manager.get_tools())
 
     def effective_workflow(self) -> WorkflowSpec:
         """The workflow this run will execute: preset first, else the global one."""
@@ -405,44 +478,28 @@ class CapabilityCatalog:
 
 
 async def _discover_skills() -> list[SkillInfo]:
-    import asyncio
-
     return await asyncio.to_thread(discover_skills_sync)
 
 
-def _mcp_declarations() -> list[MCPDeclaration]:
+def _mcp_declarations(workspace: str | None) -> list[MCPDeclaration]:
     collected: dict[str, MCPDeclaration] = {}
+    try:
+        root = str(tool_workspace(workspace))
+    except ValueError:
+        root = None
     for provider in PLUGINS.snapshot.mcp_providers:
         try:
             for item in provider.discover():
-                collected.setdefault(item.name, item)
+                if item.workspace is None:
+                    collected.setdefault(item.name, item)
+                elif item.workspace == root:
+                    # A disabled project override also masks its global namesake.
+                    collected[item.name] = item
         except Exception as exc:
             logger.opt(exception=exc).error(
                 f"MCP provider '{provider.name}' failed to report servers"
             )
     return list(collected.values())
-
-
-def _mcp_tools(source: MCPSource) -> list[ToolData]:
-    client = MCP.manager.script_to_clients.get(source.transport)
-    if client is None:
-        return []
-    schemas = {tool.function.name: tool for tool in client.get_tools()}
-    out: list[ToolData] = []
-    for name in source.tools:
-        schema = schemas.get(name)
-        if schema is None:
-            continue
-        out.append(ToolData(data=schema, func=_mcp_runner(client, name)))
-    return out
-
-
-def _mcp_runner(client: MCPClient, tool_name: str):
-    async def invoke(data: dict[str, Any]) -> Any:
-        # Core 1.4 MCP tools may answer with content blocks; pass them through.
-        return await client.simple_call(tool_name, data)
-
-    return invoke
 
 
 def matches(name: str, patterns: list[str] | None) -> bool:
@@ -473,6 +530,7 @@ _SOURCE_LABELS = {
     "todos": "待办",
     "pwsh": "PowerShell",
     "unix": "Unix 终端",
+    "subagents": "子代理",
 }
 
 
