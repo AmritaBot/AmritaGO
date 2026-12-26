@@ -1,21 +1,7 @@
-/**
- * Composer: the input surface shown in the reference UI.
- *
- * Layout mirrors it exactly — a column of two rows:
- *
- *   row 1: workspace switcher · agent-mode switcher
- *   row 2 (box): placeholder/"+" · permission chip …… model switcher · send
- *
- * Behaviours that matter:
- * - `/` opens a command palette filtered as you type (only commands that
- *   actually exist are listed — no invented entries).
- * - `@` is reserved for file/thread mentions; here it just hints, because
- *   the workspace file index is not part of this app yet.
- * - The send button is a circle and only enabled for non-empty input, matching
- *   the reference.
- */
-
-import { useEffect, useMemo, useRef, useState } from "react";
+/** Shared prompt editor, with turn controls kept outside the editable draft. */
+import { TurnControls } from "./turn-controls";
+import * as RadixPopover from "@radix-ui/react-popover";
+import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   ArchiveIcon,
   ArrowUpIcon,
@@ -26,27 +12,31 @@ import {
   FolderIcon,
   FolderPlusIcon,
   ImageIcon,
-  InfoIcon,
-  LoaderCircleIcon,
+  ListPlusIcon,
   LockIcon,
+  MessageSquareIcon,
   PlusIcon,
   ShieldCheckIcon,
   ShieldIcon,
   ShieldAlertIcon,
-  SquareIcon,
   TerminalIcon,
   XIcon,
   ZapIcon,
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { useMentionMenu } from "./mention-menu";
 import { Tooltip } from "@/components/ui/tooltip";
 import type {
   AccessMode,
   InjectCapability,
   ModelOption,
+  QueuedPromptHandle,
+  Reference,
   StopMode,
 } from "@/lib/api";
+import type { DraftAttachment } from "@/lib/draft-store";
+import { attachmentLabel, safeLabel } from "@/lib/mentions";
 import { cn } from "@/lib/utils";
 
 export type Permission = AccessMode;
@@ -74,14 +64,7 @@ export interface WorkspaceOption {
   path: string;
 }
 
-export interface PendingAttachment {
-  id: string;
-  kind: "image" | "text";
-  name: string;
-  size: number;
-  url?: string | null;
-  path?: string | null;
-}
+export type PendingAttachment = DraftAttachment;
 
 export interface GuardState {
   /** Why sending is blocked right now, if it is. */
@@ -105,17 +88,17 @@ const PERMISSIONS: Record<
 > = {
   readonly: {
     label: "仅可查看",
-    description: "只读，不改动文件",
+    description: "只读工作区，禁用 Shell 与外部工具",
     icon: ShieldIcon,
   },
   workspace: {
     label: "工作区内修改",
-    description: "可写入当前工作区",
+    description: "仅修改工作区，Shell 隔离运行且无外网",
     icon: ShieldCheckIcon,
   },
   full: {
     label: "完全权限",
-    description: "不限制写入范围",
+    description: "Shell 直接在宿主机运行，允许外部工具",
     icon: ShieldAlertIcon,
   },
 };
@@ -147,13 +130,85 @@ const THINKING_EFFORTS = [
   { value: "max", label: "max · 最大" },
 ];
 
+// Stream deltas and draft keystrokes shouldn't rescan every queued message.
+const PromptQueue = memo(function PromptQueue({ queued, onRevoke, onPromote }: {
+  queued: QueuedPromptHandle[];
+  onRevoke: (id: string) => void;
+  onPromote: (id: string) => void;
+}) {
+  const [expanded, setExpanded] = useState(true);
+  const listId = useId();
+  return (
+    <div className="mb-1.5 rounded-xl border border-border bg-muted/40 px-2 py-1 text-xs">
+      <button type="button" aria-controls={listId} aria-expanded={expanded}
+        onClick={() => setExpanded((prev) => !prev)}
+        className="flex w-full items-center gap-1.5 rounded-md px-1 py-1.5 text-muted-foreground hover:text-foreground">
+        <ListPlusIcon className="size-3.5" />
+        <span role="status">待发送 · {queued.length} 条</span>
+        <span className="ml-auto">{expanded ? "收起" : "展开"}</span>
+        <ChevronDownIcon className={cn("size-3.5", expanded && "rotate-180")} />
+      </button>
+      <ol id={listId} hidden={!expanded} aria-label="待发送消息" className="max-h-[min(8rem,18dvh)] divide-y divide-border/60 overflow-y-auto overscroll-contain">
+        {queued.map(({ id, content, attachments }, index) => {
+          const preview = safeLabel(content);
+          const names = attachments.map((file) => attachmentLabel(file, true)).join("、");
+          return (
+            <li key={id} className="flex items-center gap-2 py-0.5 pl-1">
+              <span className="tabular-nums text-muted-foreground">{index + 1}.</span>
+              <div className="min-w-0 flex-1">
+                {preview && <p className="truncate" title={preview}>{preview}</p>}
+                {attachments.length > 0 && (
+                  <p className="truncate text-[11px] text-muted-foreground" title={names}>
+                    {attachments.length} 个附件 · {names}
+                  </p>
+                )}
+              </div>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="h-7 gap-1 px-1 text-xs max-sm:h-9"
+                onClick={() => onPromote(id)}
+                aria-label={`立即插话：第 ${index + 1} 条`}
+                title="中断本轮，优先发送这条消息"
+              >
+                <ZapIcon className="size-3.5" />立即插话
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="size-7 text-muted-foreground max-sm:size-9"
+                onClick={() => onRevoke(id)}
+                aria-label={`撤回第 ${index + 1} 条待发送消息`}
+                title="撤回这条消息"
+              >
+                <XIcon className="size-3.5" />
+              </Button>
+            </li>
+          );
+        })}
+      </ol>
+    </div>
+  );
+});
+
+export function enterMode(
+  busy: boolean,
+  editing: boolean,
+  keys: Pick<React.KeyboardEvent, "ctrlKey" | "metaKey">,
+): StopMode | undefined {
+  return busy && !editing && (keys.ctrlKey || keys.metaKey) ? "immediate" : undefined;
+}
+
 export function Composer({
+  sessionId,
+  onReference,
+  edit,
   busy,
   stopping,
-  pendingPrompt,
+  queued = [],
   inject,
-  seed,
-  onSeedConsumed,
+  value,
+  onChange,
   workspaces,
   activeWorkspace,
   agents,
@@ -164,9 +219,13 @@ export function Composer({
   allowedPermissions,
   attachments,
   guard,
+  uploading = Boolean(guard.blocked && !guard.needsModel),
   onSend,
   onStop,
+  runStatus,
+  onStopAndClear,
   onRevoke,
+  onPromote,
   onAttach,
   onRemoveAttachment,
   onSelectWorkspace,
@@ -178,16 +237,23 @@ export function Composer({
   onCommand,
   commands: serverCommands,
 }: {
+  sessionId?: string;
+  onReference?: (item: Reference) => void;
+  /** Editing never queues a new prompt or clears the bottom draft. */
+  edit?: { saving: boolean; cancel: () => void };
   busy: boolean;
   /** A stop was requested and the turn has not ended yet. */
   stopping?: boolean;
-  /** The message waiting to become the next turn. */
-  pendingPrompt?: { content: string } | null;
+  /** Pending messages in server order; omitted by the inline editor. */
+  queued?: QueuedPromptHandle[];
   /** What the running workflow can do about a mid-run message. */
   inject?: InjectCapability | null;
-  /** Text to put back in the box, e.g. a queued message that was withdrawn. */
-  seed?: string | null;
-  onSeedConsumed?: () => void;
+  /**
+   * The draft text. It is owned by the parent so it can be saved per session
+   * and restored after a switch or a reload; the composer only edits it.
+   */
+  value: string;
+  onChange: (text: string) => void;
   workspaces: WorkspaceOption[];
   activeWorkspace: string | null;
   agents: AgentOption[];
@@ -199,14 +265,17 @@ export function Composer({
   allowedPermissions?: Permission[];
   attachments: PendingAttachment[];
   guard: GuardState;
+  uploading?: boolean;
   /**
-   * Send text. While a turn runs the text is queued for the next turn, and
-   * *mode* says how the running turn should end: `graceful` waits for the
-   * declared boundary, `immediate` cuts it now.
+   * While busy, omitting mode queues without stopping the current turn.
+   * Only an explicit interruption passes `immediate`. False keeps the draft.
    */
-  onSend: (text: string, mode?: StopMode) => void;
+  onSend: (text: string, mode?: StopMode) => boolean;
   onStop: (mode: StopMode) => void;
-  onRevoke: () => void;
+  runStatus?: React.ReactNode;
+  onStopAndClear?: () => void;
+  onRevoke: (id: string) => void;
+  onPromote?: (id: string) => void;
   onAttach: (files: File[]) => void;
   onRemoveAttachment: (id: string) => void;
   onSelectWorkspace: (path: string) => void;
@@ -223,22 +292,13 @@ export function Composer({
   /** Commands the backend will intercept (`/compact`, plugin commands, …). */
   commands?: CommandOption[];
 }) {
-  const [draft, setDraft] = useState("");
   const [open, setOpen] = useState<
     "workspace" | "agent" | "permission" | "model" | null
   >(null);
   const [commandIndex, setCommandIndex] = useState(0);
-  const rootRef = useRef<HTMLDivElement>(null);
+  const effortId = useId();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const fileRef = useRef<HTMLInputElement>(null);
-
-  // A revoked queue item returns to the box unless something newer was typed.
-  useEffect(() => {
-    if (seed === null || seed === undefined) return;
-    setDraft((prev) => (prev.trim() ? prev : seed));
-    onSeedConsumed?.();
-    textareaRef.current?.focus();
-  }, [seed, onSeedConsumed]);
+  const mentions = useMentionMenu(sessionId, activeWorkspace, textareaRef, value, onChange, attachments, onReference);
 
   const clientCommands: CommandOption[] = useMemo(
     () => [
@@ -272,9 +332,9 @@ export function Composer({
 
   /** `/xxx` at the very start of the input opens the palette. */
   const slashQuery = useMemo(() => {
-    const match = /^\/([a-zA-Z\u4e00-\u9fa5]*)$/.exec(draft.trim());
+    const match = /^\/([a-zA-Z\u4e00-\u9fa5]*)$/.exec(value.trim());
     return match ? match[1].toLowerCase() : null;
-  }, [draft]);
+  }, [value]);
 
   const filteredCommands = useMemo(() => {
     if (slashQuery === null) return [];
@@ -285,15 +345,6 @@ export function Composer({
   }, [commands, slashQuery]);
 
   useEffect(() => setCommandIndex(0), [slashQuery]);
-
-  // Close popovers on outside click.
-  useEffect(() => {
-    const onPointerDown = (event: MouseEvent) => {
-      if (!rootRef.current?.contains(event.target as Node)) setOpen(null);
-    };
-    document.addEventListener("mousedown", onPointerDown);
-    return () => document.removeEventListener("mousedown", onPointerDown);
-  }, []);
 
   const activeWorkspaceName =
     workspaces.find((item) => item.path === activeWorkspace)?.name ??
@@ -308,55 +359,44 @@ export function Composer({
       : "未选择模型";
 
   const canSend =
-    !busy &&
+    !uploading &&
     (filteredCommands.length > 0 ||
-      (!guard.blocked && (draft.trim().length > 0 || attachments.length > 0)));
+      (!guard.blocked && (value.trim().length > 0 || attachments.length > 0)));
 
   // While busy, the primary button queues this draft for the next turn.
-  const hasInput = draft.trim().length > 0 || attachments.length > 0;
-  // `graceful` is a real choice only when the workflow declared a boundary.
-  const graceful = Boolean(inject?.graceful);
-  const boundary = inject?.boundary || "下一个安全点";
-  const offerMode: StopMode = stopping ? "immediate" : "graceful";
+  const hasInput = value.trim().length > 0 || attachments.length > 0;
+  // Keyboard, palette clicks and both queue buttons share the upload guard.
+  const sendDraft = (text: string, mode?: StopMode) => {
+    if (edit?.saving) return;
+    if (uploading) {
+      onCommand("blocked");
+      return;
+    }
+    if (onSend(text, mode) && !edit) onChange("");
+  };
 
-  /** Queue the draft for the next turn, ending this one in *mode*. */
-  const offer = (mode: StopMode) => {
+  const submit = (mode?: StopMode) => {
+    // Handle slash commands before model guards so /help works without a model.
     if (slashQuery !== null && filteredCommands.length > 0) {
-      runCommand(filteredCommands[commandIndex]);
+      runCommand(filteredCommands[commandIndex] ?? filteredCommands[0], mode);
       return;
     }
     if (!hasInput) return;
-    onSend(draft, mode);
-    setDraft("");
-  };
-
-  const submit = () => {
-    if (busy) {
-      // The parent routes this to the queue; it knows the workflow capability.
-      offer(graceful ? "graceful" : "immediate");
-      return;
-    }
-    // Handle slash commands before model guards so /help works without a model.
-    if (slashQuery !== null && filteredCommands.length > 0) {
-      runCommand(filteredCommands[commandIndex]);
-      return;
-    }
-    if (!draft.trim() && attachments.length === 0) return;
     if (guard.blocked) {
       onCommand("blocked");
       return;
     }
-    onSend(draft);
-    setDraft("");
+    sendDraft(value, busy ? mode : undefined);
   };
 
-  const runCommand = (command: CommandOption) => {
-    setDraft("");
-    if (command.name === "permission") setOpen("permission");
-    else if (command.name === "model") setOpen("model");
-    else if (command.name === "agent") setOpen("agent");
-    // Send other commands as messages for backend handling.
-    else onSend(`/${command.name}`);
+  const runCommand = (command: CommandOption, mode?: StopMode) => {
+    const { name } = command;
+    if (name === "permission" || name === "model" || name === "agent") {
+      setOpen(name);
+      onChange("");
+    } else {
+      sendDraft(`/${name}`, busy ? mode : undefined);
+    }
   };
 
   /**
@@ -406,82 +446,22 @@ export function Composer({
   const permissionLocked = choiceModes.length === 1;
 
   return (
-    <div ref={rootRef} className="relative mx-auto w-full max-w-3xl px-4 pb-4">
-      {/* row 1 — workspace + agent */}
-      <div className="mb-2 flex items-center gap-1">
-        <Popover
-          open={open === "workspace"}
-          onOpenChange={(value) => setOpen(value ? "workspace" : null)}
-          trigger={
-            <>
-              <FolderIcon className="size-4" />
-              <span>{activeWorkspaceName}</span>
-              <ChevronDownIcon className="size-3.5 opacity-60" />
-            </>
-          }
+    <div inert={edit?.saving} className={cn("relative mx-auto w-full max-w-3xl", !edit && "px-3 pb-2 sm:px-4")}>
+      {!edit && busy && (
+        <TurnControls
+          key={`${sessionId}:${queued.map((item) => item.id).join(":")}`}
+          stopping={stopping} inject={inject} onStop={onStop}
+          onStopAndClear={onStopAndClear} count={queued.length}
         >
-          {workspaces.map((workspace) => (
-            <MenuItem
-              key={workspace.path}
-              active={workspace.path === activeWorkspace}
-              onClick={() => {
-                onSelectWorkspace(workspace.path);
-                setOpen(null);
-              }}
-              icon={<FolderIcon className="size-4" />}
-              title={workspace.name}
-              subtitle={workspace.path}
-            />
-          ))}
-          <MenuItem
-            onClick={() => {
-              onAddWorkspace();
-              setOpen(null);
-            }}
-            icon={<FolderPlusIcon className="size-4" />}
-            title="添加工作区…"
-          />
-        </Popover>
-
-        <Popover
-          open={open === "agent"}
-          onOpenChange={(value) => setOpen(value ? "agent" : null)}
-          trigger={
-            <>
-              <TerminalIcon className="size-4" />
-              <span>{agentLabel}</span>
-              <ChevronDownIcon className="size-3.5 opacity-60" />
-            </>
-          }
-          wide
-        >
-          {agents.map((agent) => (
-            <MenuItem
-              key={agent.name}
-              active={agent.name === activeAgent}
-              onClick={() => {
-                onSelectAgent(agent.name);
-                setOpen(null);
-              }}
-              title={agent.title}
-              subtitle={[
-                // Surface the workflow because it distinguishes these presets.
-                agent.workflowPinned === false
-                  ? "跟随全局工作流"
-                  : agent.workflowModeLabel,
-                agent.description,
-              ]
-                .filter(Boolean)
-                .join(" · ")}
-            />
-          ))}
-        </Popover>
-      </div>
-
-      {/* row 2 — input box */}
-      <div className="relative rounded-2xl border border-border bg-card shadow-sm focus-within:border-ring/60">
+          {runStatus}
+        </TurnControls>
+      )}
+      {!edit && queued.length > 0 && onPromote && (
+        <PromptQueue queued={queued} onRevoke={onRevoke} onPromote={onPromote} />
+      )}
+      <div className="relative">
         {slashQuery !== null && filteredCommands.length > 0 && (
-          <div className="absolute bottom-full left-0 z-30 mb-2 w-full overflow-hidden rounded-xl border border-border bg-popover shadow-lg">
+          <div className={cn("z-30 mb-2 max-h-56 w-full overflow-y-auto rounded-xl border border-border bg-popover shadow-lg", !edit && "absolute bottom-full left-0")}>
             <div className="px-3 py-1.5 text-[11px] text-muted-foreground">
               指令
             </div>
@@ -514,72 +494,28 @@ export function Composer({
           </div>
         )}
 
-        {attachments.length > 0 && (
-          <div className="flex flex-wrap gap-1.5 border-b border-border px-3 py-2">
-            {attachments.map((item) => (
-              <span
-                key={item.id}
-                className="group inline-flex max-w-56 items-center gap-1.5 rounded-md border border-border bg-muted/40 py-1 pr-1 pl-2 text-[11px]"
-              >
-                {item.kind === "image" ? (
-                  <ImageIcon className="size-3 shrink-0 text-muted-foreground" />
-                ) : (
-                  <FileTextIcon className="size-3 shrink-0 text-muted-foreground" />
-                )}
-                <span className="truncate" title={item.name}>
-                  {item.name}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => onRemoveAttachment(item.id)}
-                  className="rounded p-0.5 text-muted-foreground hover:bg-accent"
-                  aria-label={`移除 ${item.name}`}
-                >
-                  <XIcon className="size-3" />
-                </button>
-              </span>
-            ))}
-          </div>
-        )}
 
-        {pendingPrompt && (
-          <div className="flex items-center gap-1.5 border-b border-border px-3 py-2">
-            <ArrowUpIcon className="size-3 shrink-0 text-muted-foreground" />
-            <span
-              className="min-w-0 flex-1 truncate text-[11px] text-muted-foreground"
-              title={pendingPrompt.content}
-            >
-              下一轮：{pendingPrompt.content}
-            </span>
-            {busy && (
-              <button
-                type="button"
-                onClick={() => onStop("immediate")}
-                className="shrink-0 rounded p-0.5 text-muted-foreground hover:bg-accent"
-                aria-label="立即插入这条消息"
-                title="立即插入：中断本轮，马上发送"
-              >
-                <ZapIcon className="size-3" />
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={onRevoke}
-              className="shrink-0 rounded p-0.5 text-muted-foreground hover:bg-accent"
-              aria-label="撤销这条待发送消息"
-              title="撤销发送"
-            >
-              <XIcon className="size-3" />
-            </button>
-          </div>
-        )}
-
-        <textarea
-          ref={textareaRef}
-          value={draft}
-          onChange={(event) => setDraft(event.target.value)}
+        {mentions.menu}
+        <InputSurface
+          mentionProps={mentions.aria}
+          autoFocus={Boolean(edit)}
+          rows={edit ? Math.min(12, Math.max(3, value.split("\n").length)) : 1}
+          textareaRef={textareaRef}
+          uploading={uploading}
+          value={value}
+          onChange={(event) => {
+            onChange(event.target.value);
+            if (!(event.nativeEvent as InputEvent).isComposing) mentions.update(event.target);
+          }}
           onPaste={onPaste}
           onKeyDown={(event) => {
+            if (mentions.onKeyDown(event)) return;
+            if (edit && event.key === "Escape") {
+              event.preventDefault();
+              if (open) setOpen(null);
+              else edit.cancel();
+              return;
+            }
             if (slashQuery !== null && filteredCommands.length > 0) {
               if (event.key === "ArrowDown") {
                 event.preventDefault();
@@ -598,212 +534,208 @@ export function Composer({
             }
             if (event.key === "Enter" && !event.shiftKey) {
               event.preventDefault();
-              submit();
+              if (!event.repeat) submit(enterMode(busy, Boolean(edit), event));
             }
           }}
-          rows={1}
-          placeholder="描述你想要构建的内容，/ 调用指令，@ 文件或对话；可直接粘贴图片"
-          className="max-h-56 min-h-[76px] w-full resize-none bg-transparent px-4 pt-3 pb-2 text-sm leading-6 outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed max-sm:min-h-[96px] max-sm:text-base max-sm:leading-7"
-        />
-
-        <div className="flex items-center gap-1 px-2 pt-1 pb-2 max-sm:gap-1.5 max-sm:px-1.5 max-sm:pt-1.5 max-sm:pb-2.5">
-          <input
-            ref={fileRef}
-            type="file"
-            multiple
-            accept="image/*,text/*,.md,.json,.yaml,.yml,.log"
-            className="hidden"
-            onChange={(event) => {
-              const files = Array.from(event.target.files ?? []);
-              if (files.length > 0) onAttach(files);
-              event.target.value = "";
-            }}
-          />
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            className="rounded-full max-sm:size-10"
-            aria-label="添加附件"
-            onClick={() => fileRef.current?.click()}
-          >
-            <PlusIcon />
-          </Button>
-
-          {permissionLocked ? (
-            <span
-              className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs whitespace-nowrap text-muted-foreground max-sm:h-10 max-sm:text-[13px]"
-              title="当前 Agent 预设固定了这个权限级别"
-            >
-              <PermissionIcon className="size-4" />
-              <span>{PERMISSIONS[permission].label}</span>
-              <LockIcon className="size-3 opacity-60" />
-            </span>
-          ) : (
-            <Popover
-              open={open === "permission"}
-              onOpenChange={(value) => setOpen(value ? "permission" : null)}
-              trigger={
-                <>
-                  <PermissionIcon className="size-4" />
-                  <span>{PERMISSIONS[permission].label}</span>
-                  <ChevronDownIcon className="size-3.5 opacity-60" />
-                </>
-              }
-              triggerClassName="text-muted-foreground"
-            >
-              {choiceModes.map((key) => {
-                const item = PERMISSIONS[key];
-                const Icon = item.icon;
-                return (
+          placeholder={busy && !edit
+            ? "Enter 排队，Ctrl / ⌘ + Enter 立即插话"
+            : "输入消息，@ 引用文件或对话，/ 使用指令"}
+          attachments={attachments}
+          onRemoveAttachment={onRemoveAttachment}
+          onAttach={onAttach}
+          models={models}
+          activeModel={activeModel}
+          modelLabel={activeLabel}
+          onSelectModel={onSelectModel}
+          modelOpen={open === "model"}
+          onModelOpenChange={(value) => setOpen(value ? "model" : null)}
+          modelExtra={
+            activeEntry ? (
+              <div className="mt-1 border-t border-border px-2.5 pt-2 pb-1.5">
+                <label
+                  htmlFor={effortId}
+                  className="text-[11px] text-muted-foreground"
+                >
+                  思考强度（thinking_effort）
+                </label>
+                <select
+                  id={effortId}
+                  value={activeEntry.thinking_effort ?? ""}
+                  onChange={(event) =>
+                    onConfigureModel(activeEntry.key, {
+                      thinking_effort: event.target.value || null,
+                    })
+                  }
+                  className="mt-1 w-full rounded-md border border-input bg-popover px-2 py-1 text-xs text-popover-foreground"
+                >
+                  {THINKING_EFFORTS.map((item) => (
+                    <option key={item.value} value={item.value}>
+                      {item.label}
+                    </option>
+                  ))}
+                </select>
+                <p className="mt-1 text-[10px] leading-4 text-muted-foreground">
+                  作为 <code>reasoning_effort</code>{" "}
+                  发给模型，只对这个模型生效； 服务商不支持时会忽略该参数。
+                </p>
+              </div>
+            ) : null
+          }
+          footerStart={
+            <>
+              <Popover
+                open={open === "workspace"}
+                onOpenChange={(value) => setOpen(value ? "workspace" : null)}
+                trigger={
+                  <>
+                    <FolderIcon className="size-4" />
+                    <span className="max-w-24 truncate @max-xl:sr-only" title={activeWorkspaceName}>{activeWorkspaceName}</span>
+                    <ChevronDownIcon className="size-3.5 opacity-60 @max-xl:hidden" />
+                  </>
+                }
+              >
+                <SearchableList items={workspaces} label="搜索工作区" text={(item) => `${item.name} ${item.path}`}>
+                {(workspace) => (
                   <MenuItem
-                    key={key}
-                    active={key === permission}
+                    key={workspace.path}
+                    active={workspace.path === activeWorkspace}
                     onClick={() => {
-                      onSelectPermission(key);
+                      onSelectWorkspace(workspace.path);
                       setOpen(null);
                     }}
-                    icon={<Icon className="size-4" />}
-                    title={item.label}
-                    subtitle={item.description}
+                    icon={<FolderIcon className="size-4" />}
+                    title={workspace.name}
+                    subtitle={workspace.path}
                   />
-                );
-              })}
-            </Popover>
-          )}
-
-          <div className="ml-auto flex items-center gap-1">
-            <Popover
-              open={open === "model"}
-              onOpenChange={(value) => setOpen(value ? "model" : null)}
-              trigger={
-                <>
-                  <span
-                    className="max-w-40 truncate max-sm:max-w-24"
-                    title={activeLabel}
-                  >
-                    {activeLabel}
-                  </span>
-                  <ChevronDownIcon className="size-3.5 opacity-60" />
-                </>
-              }
-              align="end"
-              triggerClassName="text-muted-foreground"
-            >
-              {models.length === 0 && (
-                <div className="px-3 py-2 text-xs text-muted-foreground">
-                  还没有模型，去设置里添加
-                </div>
-              )}
-              {models.map((model) => (
+                )}
+                </SearchableList>
                 <MenuItem
-                  key={model.key}
-                  active={model.key === activeModel}
                   onClick={() => {
-                    onSelectModel(model.key);
+                    onAddWorkspace();
                     setOpen(null);
                   }}
-                  title={model.model}
-                  subtitle={model.provider}
+                  icon={<FolderPlusIcon className="size-4" />}
+                  title="添加工作区…"
                 />
-              ))}
-              {activeEntry && (
-                <div className="mt-1 border-t border-border px-2.5 pt-2 pb-1.5">
-                  <label
-                    htmlFor="model-thinking-effort"
-                    className="text-[11px] text-muted-foreground"
-                  >
-                    思考强度（thinking_effort）
-                  </label>
-                  <select
-                    id="model-thinking-effort"
-                    value={activeEntry.thinking_effort ?? ""}
-                    onChange={(event) =>
-                      onConfigureModel(activeEntry.key, {
-                        thinking_effort: event.target.value || null,
-                      })
-                    }
-                    className="mt-1 w-full rounded-md border border-input bg-popover px-2 py-1 text-xs text-popover-foreground"
-                  >
-                    {THINKING_EFFORTS.map((item) => (
-                      <option key={item.value} value={item.value}>
-                        {item.label}
-                      </option>
-                    ))}
-                  </select>
-                  <p className="mt-1 text-[10px] leading-4 text-muted-foreground">
-                    作为 <code>reasoning_effort</code>{" "}
-                    发给模型，只对这个模型生效； 服务商不支持时会忽略该参数。
-                  </p>
-                </div>
-              )}
-            </Popover>
+              </Popover>
 
-            <Button
-              size="icon"
-              className="size-8 rounded-full max-sm:size-10"
-              onClick={busy && !hasInput ? () => onStop(offerMode) : submit}
-              // While stopping, the force button below is the escape hatch.
-              disabled={(!busy && !canSend) || Boolean(stopping)}
-              aria-label={
-                busy
-                  ? hasInput
-                    ? graceful
-                      ? "本轮结束后发送"
-                      : "立即结束本轮并发送"
-                    : stopping
-                      ? "正在停止"
-                      : "停止生成"
-                  : "发送"
-              }
-              title={
-                busy
-                  ? hasInput
-                    ? graceful
-                      ? `本轮结束后发送（会在「${boundary}」停止）`
-                      : "立即结束本轮并发送"
-                    : "停止本轮"
-                  : "发送"
-              }
-            >
-              {busy ? (
-                !hasInput && stopping ? (
-                  <LoaderCircleIcon className="size-3.5 animate-spin" />
-                ) : hasInput ? (
-                  <ArrowUpIcon className="size-4" />
-                ) : (
-                  <SquareIcon className="size-3.5" />
-                )
-              ) : (
-                <ArrowUpIcon className="size-4" />
-              )}
-            </Button>
-            {busy && hasInput && graceful && (
-              <Button
-                size="icon"
-                variant="outline"
-                className="size-8 rounded-full max-sm:size-10"
-                onClick={() => offer("immediate")}
-                aria-label="立即插入"
-                title="立即插入：中断本轮，马上发送（不等安全点）"
+              <Popover
+                open={open === "agent"}
+                onOpenChange={(value) => setOpen(value ? "agent" : null)}
+                trigger={
+                  <>
+                    <TerminalIcon className="size-4" />
+                    <span className="max-w-24 truncate @max-lg:sr-only" title={agentLabel}>{agentLabel}</span>
+                    <ChevronDownIcon className="size-3.5 opacity-60 @max-xl:hidden" />
+                  </>
+                }
+                wide
               >
-                <ZapIcon className="size-3.5" />
-              </Button>
-            )}
-          </div>
-        </div>
-
-        {busy && inject && (
-          <div className="flex items-start gap-2 border-t border-border px-3 py-1.5 text-[11px] text-muted-foreground">
-            <InfoIcon className="mt-0.5 size-3 shrink-0" />
-            <span className="min-w-0 flex-1">
-              {stopping
-                ? "正在等待本轮结束…闪电按钮可立即中断并发送"
-                : inject.graceful
-                  ? `发送会排队到下一轮，本轮在「${boundary}」结束；闪电按钮立即中断并发送`
-                  : "这个工作流没有安全停止点，发送会立即结束本轮"}
-            </span>
-          </div>
-        )}
+                <SearchableList items={agents} label="搜索 Agent" text={(item) => `${item.name} ${item.title} ${item.description}`}>
+                {(agent) => (
+                  <MenuItem
+                    key={agent.name}
+                    active={agent.name === activeAgent}
+                    onClick={() => {
+                      onSelectAgent(agent.name);
+                      setOpen(null);
+                    }}
+                    title={agent.title}
+                    subtitle={[
+                      // Surface the workflow because it distinguishes these presets.
+                      agent.workflowPinned === false
+                        ? "跟随全局工作流"
+                        : agent.workflowModeLabel,
+                      agent.description,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  />
+                )}
+                </SearchableList>
+              </Popover>
+            </>
+          }
+          permissions={
+            permissionLocked ? (
+              <span
+                className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs whitespace-nowrap text-muted-foreground max-sm:h-10 max-sm:text-[13px]"
+                title="当前 Agent 预设固定了这个权限级别"
+              >
+                <PermissionIcon className="size-4" />
+                <span className="whitespace-nowrap @max-xl:sr-only">{PERMISSIONS[permission].label}</span>
+                <LockIcon className="size-3 opacity-60" />
+              </span>
+            ) : (
+              <Popover
+                open={open === "permission"}
+                onOpenChange={(value) => setOpen(value ? "permission" : null)}
+                trigger={
+                  <>
+                    <PermissionIcon className="size-4" />
+                    <span className="whitespace-nowrap @max-xl:sr-only">{PERMISSIONS[permission].label}</span>
+                    <ChevronDownIcon className="size-3.5 opacity-60" />
+                  </>
+                }
+                triggerClassName={cn("shrink-0 text-muted-foreground @max-xl:[&_svg:last-child]:hidden", permission === "full" && "text-destructive")}
+              >
+                {choiceModes.map((key) => {
+                  const item = PERMISSIONS[key];
+                  const Icon = item.icon;
+                  return (
+                    <MenuItem
+                      key={key}
+                      active={key === permission}
+                      onClick={() => {
+                        onSelectPermission(key);
+                        setOpen(null);
+                      }}
+                      icon={<Icon className="size-4" />}
+                      title={item.label}
+                      subtitle={item.description}
+                    />
+                  );
+                })}
+              </Popover>
+            )
+          }
+          footerEnd={
+            edit ? (
+              <>
+                <Button variant="ghost" size="sm" onClick={edit.cancel}>取消</Button>
+                <Button size="sm" disabled={!canSend || edit.saving} onClick={() => submit()}>
+                  {edit.saving ? "正在保存…" : "保存并重发"}
+                </Button>
+              </>
+            ) : (
+              <>
+                {busy && hasInput && (
+                  <Button
+                    size="icon"
+                    variant="outline"
+                    className="size-8 rounded-full max-sm:size-10"
+                    onClick={() => submit("immediate")}
+                    disabled={!canSend}
+                    aria-label="立即插话"
+                    title="立即插话（Ctrl / ⌘ + Enter）：中断本轮，优先发送这条消息"
+                  >
+                    <ZapIcon className="size-3.5" />
+                  </Button>
+                )}
+                <Button
+                  size="icon"
+                  className="size-8 rounded-full max-sm:size-10"
+                  onClick={() => submit()}
+                  disabled={!canSend}
+                  aria-label={busy ? "加入发送队列" : "发送"}
+                  title={busy ? "加入发送队列（Enter），等待本轮自然结束" : "发送"}
+                >
+                  {busy ? <ListPlusIcon className="size-4" /> : <ArrowUpIcon className="size-4" />}
+                </Button>
+              </>
+            )
+          }
+        />
 
         {guard.blocked && (
           <div className="flex items-start gap-2 border-t border-border px-3 py-1.5 text-[11px] text-amber-700 dark:text-amber-400">
@@ -822,6 +754,266 @@ export function Composer({
         )}
       </div>
     </div>
+  );
+}
+
+/**
+ * The input box itself, shared by the composer and the in-place edit form.
+ *
+ * Both places must read as the same control, so the edit form renders this at
+ * a smaller scale instead of imitating it: the rounded card, the "+" that
+ * attaches, the model switcher and the primary action keep their order and
+ * their proportions. `scale` shrinks the paddings and the type, never the
+ * arrangement — a hand-built textarea with its own chips read as a different
+ * widget, which is exactly what this replaces.
+ */
+export function InputSurface({
+  mentionProps,
+  textareaRef,
+  value,
+  onChange,
+  onKeyDown,
+  onPaste,
+  placeholder,
+  autoFocus = false,
+  rows = 1,
+  attachments = [],
+  onRemoveAttachment,
+  onAttach,
+  uploading = false,
+  models = [],
+  activeModel = null,
+  modelLabel,
+  onSelectModel,
+  modelOpen = false,
+  onModelOpenChange,
+  modelExtra,
+  footerStart,
+  permissions,
+  footerEnd,
+  scale = "md",
+}: {
+  textareaRef?: React.Ref<HTMLTextAreaElement>;
+  mentionProps?: ReturnType<typeof useMentionMenu>["aria"];
+  value: string;
+  onChange: (event: React.ChangeEvent<HTMLTextAreaElement>) => void;
+  onKeyDown?: (event: React.KeyboardEvent<HTMLTextAreaElement>) => void;
+  onPaste?: (event: React.ClipboardEvent<HTMLTextAreaElement>) => void;
+  placeholder?: string;
+  autoFocus?: boolean;
+  rows?: number;
+  /** Files already attached to this prompt, shown above the text. */
+  attachments?: PendingAttachment[];
+  onRemoveAttachment?: (id: string) => void;
+  /** Omit to hide the "+" button; the edit form always offers it. */
+  onAttach?: (files: File[]) => void;
+  uploading?: boolean;
+  models?: ModelOption[];
+  activeModel?: string | null;
+  /** Trigger text; defaults to the active model's label. */
+  modelLabel?: string;
+  onSelectModel?: (key: string) => void;
+  modelOpen?: boolean;
+  onModelOpenChange?: (open: boolean) => void;
+  /** Extra rows inside the model list, e.g. the composer's thinking effort. */
+  modelExtra?: React.ReactNode;
+  footerStart?: React.ReactNode;
+  permissions?: React.ReactNode;
+  footerEnd?: React.ReactNode;
+  scale?: "md" | "sm";
+}) {
+  const fileRef = useRef<HTMLInputElement>(null);
+  const compact = scale === "sm";
+  const activeLabel =
+    modelLabel ??
+    models.find((item) => item.key === activeModel)?.label ??
+    "默认模型";
+
+  return (
+    <div
+      className={cn(
+        "@container relative border border-border bg-card shadow-sm focus-within:border-ring/60",
+        compact ? "rounded-xl" : "rounded-2xl",
+      )}
+    >
+      {attachments.length > 0 && (
+        <div
+          className={cn(
+            "flex max-h-[min(7rem,18dvh)] flex-wrap gap-1.5 overflow-y-auto overscroll-contain border-b border-border",
+            compact ? "px-2 py-1.5" : "px-3 py-2",
+          )}
+        >
+          {attachments.map((item) => (
+            <span
+              key={item.id}
+              className={cn(
+                "group inline-flex items-center gap-1.5 rounded-md border border-border bg-muted/40 py-1 pr-1 pl-2 text-[11px]",
+                compact ? "max-w-40" : "max-w-56",
+                (item.kind === "session" || item.kind === "file") && "border-primary/25 bg-primary/5 text-primary",
+              )}
+            >
+              {item.kind === "image" ? (
+                <ImageIcon className="size-3 shrink-0 text-muted-foreground" />
+              ) : item.kind === "session" ? (
+                <MessageSquareIcon className="size-3 shrink-0" />
+              ) : (
+                <FileTextIcon className="size-3 shrink-0 text-muted-foreground" />
+              )}
+              <span className="truncate" title={attachmentLabel(item, true)}>
+                {attachmentLabel(item)}
+              </span>
+              {onRemoveAttachment && (
+                <button
+                  type="button"
+                  onClick={() => onRemoveAttachment(item.id)}
+                  className="rounded p-0.5 text-muted-foreground hover:bg-accent"
+                  aria-label={`移除 ${attachmentLabel(item, true)}`}
+                >
+                  <XIcon className="size-3" />
+                </button>
+              )}
+            </span>
+          ))}
+        </div>
+      )}
+
+      <textarea
+        {...mentionProps}
+        ref={textareaRef}
+        autoFocus={autoFocus}
+        value={value}
+        onChange={onChange}
+        onPaste={onPaste}
+        onKeyDown={(event) => {
+          // Safari can finish composition before the confirming Enter keydown.
+          if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229)
+            return;
+          onKeyDown?.(event);
+        }}
+        rows={rows}
+        placeholder={placeholder}
+        className={cn(
+          "block w-full field-sizing-content resize-none bg-transparent outline-none placeholder:text-muted-foreground",
+          compact
+            ? "max-h-40 min-h-[60px] px-3 pt-2 pb-1.5 text-[13px] leading-5"
+            : "max-h-[min(14rem,32dvh)] min-h-[64px] px-4 pt-3 pb-2 text-sm leading-6 max-sm:text-base max-sm:leading-7",
+        )}
+      />
+
+      <div
+        className={cn(
+          "flex flex-wrap items-center gap-1",
+          compact
+            ? "px-1.5 pt-0.5 pb-1.5"
+            : "px-2 pt-1 pb-2 max-sm:gap-1.5 max-sm:px-1.5 max-sm:pt-1.5 max-sm:pb-2.5",
+        )}
+      >
+        {onAttach && (
+          <>
+            <input
+              ref={fileRef}
+              type="file"
+              multiple
+              accept="image/*,text/*,.md,.json,.yaml,.yml,.log"
+              className="hidden"
+              onChange={(event) => {
+                const files = Array.from(event.target.files ?? []);
+                if (files.length > 0) onAttach(files);
+                event.target.value = "";
+              }}
+            />
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className={cn(
+                "rounded-full",
+                compact ? "size-7" : "max-sm:size-10",
+              )}
+              aria-label="添加附件"
+              disabled={uploading}
+              onClick={() => fileRef.current?.click()}
+            >
+              <PlusIcon className={compact ? "size-3.5" : undefined} />
+            </Button>
+          </>
+        )}
+
+        {footerStart}
+
+        <div className="flex min-w-0 flex-1 items-center gap-1">
+          <Popover
+            open={modelOpen}
+            onOpenChange={(value) => onModelOpenChange?.(value)}
+            trigger={
+              <>
+                <span
+                  className={cn(
+                    "truncate",
+                    compact ? "max-w-24" : "max-w-40 max-sm:max-w-24",
+                  )}
+                  title={activeLabel}
+                >
+                  {activeLabel}
+                </span>
+                <ChevronDownIcon className="size-3.5 opacity-60" />
+              </>
+            }
+            align="end"
+            triggerClassName="min-w-0 text-muted-foreground"
+          >
+            {models.length === 0 && (
+              <div className="px-3 py-2 text-xs text-muted-foreground">
+                还没有模型，去设置里添加
+              </div>
+            )}
+            <SearchableList items={models} label="搜索模型或服务商" text={(item) => `${item.model} ${item.provider} ${item.label}`}>
+            {(model) => (
+              <MenuItem
+                key={model.key}
+                active={model.key === activeModel}
+                onClick={() => {
+                  onSelectModel?.(model.key);
+                  onModelOpenChange?.(false);
+                }}
+                title={model.model}
+                subtitle={model.provider}
+              />
+            )}
+            </SearchableList>
+            {modelExtra}
+          </Popover>
+          {permissions}
+        </div>
+        <div className="ml-auto flex items-center gap-1">{footerEnd}</div>
+      </div>
+    </div>
+  );
+}
+
+function SearchableList<T>({ items, text, label, children }: {
+  items: T[];
+  text: (item: T) => string;
+  label: string;
+  children: (item: T) => React.ReactNode;
+}) {
+  const [query, setQuery] = useState("");
+  const normalized = query.trim().toLowerCase();
+  const matches = normalized
+    ? items.filter((item) => text(item).toLowerCase().includes(normalized))
+    : items;
+  if (!items.length) return null;
+  return (
+    <>
+      {(items.length > 4 || query) && (
+        <div className="sticky top-0 z-10 bg-popover p-1">
+          <input type="search" aria-label={label} placeholder={label}
+            value={query} onChange={(event) => setQuery(event.target.value)}
+            className="w-full rounded-lg border border-input bg-transparent px-2 py-1.5 text-sm outline-none focus:border-ring" />
+        </div>
+      )}
+      {matches.map(children)}
+      {!matches.length && <p className="p-3 text-xs text-muted-foreground">没有匹配项</p>}
+    </>
   );
 }
 
@@ -845,39 +1037,40 @@ function Popover({
   disabled?: boolean;
 }) {
   return (
-    <div className="relative">
-      <button
-        type="button"
+    <RadixPopover.Root open={open} onOpenChange={onOpenChange}>
+      <RadixPopover.Trigger
         disabled={disabled}
-        onClick={() => onOpenChange(!open)}
         className={cn(
-          "inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-sm transition-colors hover:bg-accent",
+          "inline-flex h-8 items-center gap-1 rounded-lg px-1.5 py-1 text-xs transition-colors hover:bg-accent [&_svg]:shrink-0",
           // Touch targets: 28px is fine with a mouse, not with a thumb.
-          "max-sm:px-2.5 max-sm:py-2 max-sm:text-[15px]",
+          "max-sm:h-10 @max-lg:px-1",
           open && "bg-accent",
           disabled && "cursor-not-allowed opacity-50 hover:bg-transparent",
           triggerClassName,
         )}
       >
         {trigger}
-      </button>
-      {open && (
-        <div
+      </RadixPopover.Trigger>
+      <RadixPopover.Portal>
+        <RadixPopover.Content
+          side="top"
+          align={align}
+          sideOffset={4}
+          collisionPadding={10}
+          hideWhenDetached
           className={cn(
-            "absolute bottom-full z-40 mb-1 overflow-hidden rounded-xl border border-border bg-popover p-1 shadow-lg",
-            align === "end" ? "right-0" : "left-0",
-            wide ? "w-96" : "min-w-56",
-            "max-w-[calc(100vw-1.5rem)]",
+            "z-50 max-h-[var(--radix-popover-content-available-height)] max-w-[calc(100vw-20px)] overflow-y-auto overscroll-contain rounded-xl border border-border bg-popover p-1 text-popover-foreground shadow-lg outline-none",
+            wide ? "w-96" : "min-w-[min(14rem,calc(100vw-20px))]",
           )}
         >
           {children}
-        </div>
-      )}
-    </div>
+        </RadixPopover.Content>
+      </RadixPopover.Portal>
+    </RadixPopover.Root>
   );
 }
 
-function MenuItem({
+export function MenuItem({
   title,
   subtitle,
   icon,

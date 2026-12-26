@@ -23,6 +23,7 @@ import {
   type AnswerSection,
   type ConfirmRequest,
   type InjectCapability,
+  type PromptAttachment,
   type QueuedPromptHandle,
   type RunningTool,
   type StopMode,
@@ -33,6 +34,8 @@ import {
   type UsageTotals,
   wsUrl,
 } from "@/lib/api";
+import { clientId } from "@/lib/client-id";
+import { wireAttachment } from "@/lib/mentions";
 import {
   finishMockAudit,
   finishMockLimit,
@@ -48,6 +51,16 @@ export interface LiveUsage {
   completion_tokens: number;
   total_tokens: number;
   requests: number;
+  /** Prompt tokens the provider served from cache, summed over the run. */
+  cache_hit?: number;
+  cache_creation?: number;
+  /** Size of the context the newest request carried. */
+  context_tokens?: number | null;
+  context_estimate?: TurnUsage["context_estimate"];
+  max_context?: number | null;
+  context_percent?: number | null;
+  /** Messages the next request will carry. */
+  context_messages?: number | null;
 }
 
 /**
@@ -81,6 +94,14 @@ export interface ChatMessage {
   sections?: AnswerSection[];
   streaming: boolean;
   error?: string;
+  /**
+   * The turn failed because the model returned no text at all.
+   *
+   * Unlike a normal error this can be replaced in place by the server.
+   */
+  emptyResponse?: boolean;
+  access?: string | null;
+  modelKey?: string | null;
   usage?: TurnUsage | null;
   live?: LiveUsage | null;
   /**
@@ -91,13 +112,7 @@ export interface ChatMessage {
    * to know is "how long did it think", which only the client can observe.
    */
   thinkingMs?: number;
-  attachments?: {
-    id: string;
-    kind: string;
-    name: string;
-    url?: string | null;
-    path?: string | null;
-  }[];
+  attachments?: PromptAttachment[];
   createdAt: number;
 }
 
@@ -111,6 +126,10 @@ export interface RunPlan {
 }
 
 export type ConnectionState = "connecting" | "open" | "closed";
+
+export type McpWaitState = Extract<StreamEvent, { type: "mcp_wait" }> & {
+  skipping: boolean;
+};
 
 const RECONNECT_DELAYS = [400, 800, 1500, 2500, 4000, 6000];
 
@@ -147,20 +166,7 @@ function appendText(trace: TraceEntry[], text: string): TraceEntry[] {
   return [...trace, { kind: "text", text }];
 }
 
-/**
- * A message waiting to become the next turn.
- *
- * `bubbleId` is drawn the moment the message is sent: the server never
- * echoes a queued prompt, and the bubble belongs where it was sent rather
- * than after the steps of the turn it interrupted. `handle` is the server's
- * acknowledgement and the only thing a revoke can name.
- */
-export interface QueuedPrompt {
-  bubbleId: string;
-  content: string;
-  attachments: ChatMessage["attachments"];
-  handle: QueuedPromptHandle | null;
-}
+type DraftPrompt = Pick<ChatMessage, "content" | "attachments">;
 
 /**
  * Close the current step's narration at the end of `content`.
@@ -187,6 +193,7 @@ export function useChatSocket(sessionId: string | null) {
   const [busy, setBusy] = useState(false);
   const [streamId, setStreamId] = useState<string | null>(null);
   const [plan, setPlan] = useState<RunPlan | null>(null);
+  const [mcpWait, setMcpWait] = useState<McpWaitState | null>(null);
   const [liveUsage, setLiveUsage] = useState<LiveUsage | null>(null);
   const [totals, setTotals] = useState<UsageTotals | null>(null);
   const [lastUsage, setLastUsage] = useState<TurnUsage | null>(null);
@@ -206,8 +213,9 @@ export function useChatSocket(sessionId: string | null) {
   // What the running workflow can do about a message sent mid-run.
   const [injectCapability, setInjectCapability] =
     useState<InjectCapability | null>(null);
-  // The message waiting to become the next turn. At most one, by design.
-  const [queuedPrompt, setQueuedPrompt] = useState<QueuedPrompt | null>(null);
+  const [queued, setQueued] = useState<QueuedPromptHandle[]>([]);
+  const queueRevision = useRef(-1);
+  const revoking = useRef(new Map<string, QueuedPromptHandle>());
   // A stop has been requested and the turn has not ended yet.
   const [stopping, setStopping] = useState(false);
   const startedAtRef = useRef<number | null>(null);
@@ -222,6 +230,15 @@ export function useChatSocket(sessionId: string | null) {
   // Pending timers of a front-end test-mode turn, so `stop()` can cancel it.
   const mockTimers = useRef<number[]>([]);
   const activeIdRef = useRef<string | null>(null);
+  const awaitingStart = useRef<ChatMessage | null>(null);
+  const [unsent, setUnsent] = useState<DraftPrompt | null>(null);
+  const pendingOffers = useRef<DraftPrompt[]>([]);
+  const restoreDraft = useCallback((prompt: DraftPrompt) => {
+    setUnsent(prev => prev ? {
+      content: [prev.content, prompt.content].filter(Boolean).join("\n\n"),
+      attachments: [...(prev.attachments ?? []), ...(prompt.attachments ?? [])],
+    } : prompt);
+  }, []);
   const streamIdRef = useRef<string | null>(null);
   // The step whose narration is being written right now.
   const currentStepRef = useRef("");
@@ -233,26 +250,17 @@ export function useChatSocket(sessionId: string | null) {
   const messagesRef = useRef<ChatMessage[]>([]);
   // Track a stop waiting for its suspend point so a second press can escalate it.
   const stoppingRef = useRef(false);
-  // Mirror of `queuedPrompt` so callbacks read the latest value.
-  const queuedRef = useRef<QueuedPrompt | null>(null);
   // Mirror of `busy`: `send` must see the value this tick, not last render.
   const busyRef = useRef(false);
+  const resync = useRef<(() => void) | null>(null);
   // Work to run once the current run closes, e.g. the resend after an edit.
   const afterDoneRef = useRef<(() => void) | null>(null);
-  // Text of a prompt the user revoked, handed back to the composer.
-  const [revokedDraft, setRevokedDraft] = useState<string | null>(null);
-
   sessionRef.current = sessionId;
   messagesRef.current = messages;
 
   const updateBusy = useCallback((value: boolean) => {
     busyRef.current = value;
     setBusy(value);
-  }, []);
-
-  const updateQueued = useCallback((next: QueuedPrompt | null) => {
-    queuedRef.current = next;
-    setQueuedPrompt(next);
   }, []);
 
   const clearTimer = useCallback(() => {
@@ -332,7 +340,7 @@ export function useChatSocket(sessionId: string | null) {
 
   const ensureAssistant = useCallback(() => {
     if (activeIdRef.current) return activeIdRef.current;
-    const id = crypto.randomUUID();
+    const id = clientId();
     activeIdRef.current = id;
     setMessages((prev) => [
       ...prev,
@@ -402,7 +410,30 @@ export function useChatSocket(sessionId: string | null) {
   const handleEvent = useCallback(
     (event: StreamEvent) => {
       switch (event.type) {
+        case "idle":
+          setMcpWait(null);
+          if (busyRef.current) resync.current?.();
+          break;
+        case "mcp_wait": {
+          // MCP discovery precedes start, including on reconnect and queued turns.
+          if (event.session_id !== sessionRef.current || !event.stream_id) break;
+          if (!event.servers.length) {
+            setMcpWait(prev => prev?.stream_id === event.stream_id ? null : prev);
+            break;
+          }
+          awaitingStart.current = null;
+          streamIdRef.current = event.stream_id;
+          setStreamId(event.stream_id);
+          updateBusy(true);
+          setMcpWait(prev => ({
+            ...event,
+            skipping: prev?.stream_id === event.stream_id && prev.skipping,
+          }));
+          break;
+        }
         case "start": {
+          setMcpWait(null);
+          awaitingStart.current = null;
           streamIdRef.current = event.stream_id;
           setStreamId(event.stream_id);
           setPlan({
@@ -423,29 +454,18 @@ export function useChatSocket(sessionId: string | null) {
           pendingRef.current = { text: "", reasoning: "" };
           clearTimer();
           setMessages((prev) => {
-            const base = [...prev];
-            if (queuedRef.current === null) {
-              // Replay: drop the trailing duplicate the optimistic bubble left behind.
-              const last = base.at(-1);
-              const before = base.at(-2);
-              if (
-                last?.role === "user" &&
-                before?.role === "user" &&
-                last.content === before.content
-              ) {
-                base.pop();
-              }
-            }
+            const base = event.retry_id
+              ? prev.filter((message) => message.id !== event.retry_id)
+              : [...prev];
             // Adopt the on-disk id; a client-only uuid cannot be forked from.
             const serverId = event.entry_id;
             if (serverId && !base.some((message) => message.id === serverId)) {
               for (let index = base.length - 1; index >= 0; index -= 1) {
                 if (base[index].role !== "user") continue;
-                base[index] = { ...base[index], id: serverId };
+                base[index] = { ...base[index], id: serverId, access: event.access ?? base[index].access };
                 break;
               }
             }
-            // A queued prompt already has its bubble and stays exactly there.
             if (!id) return base;
             return base.map((message) =>
               message.id === id
@@ -464,8 +484,6 @@ export function useChatSocket(sessionId: string | null) {
           });
           if (!id) ensureAssistant();
           updateBusy(true);
-          // The server took the queued message to start this turn.
-          updateQueued(null);
           stoppingRef.current = false;
           setStopping(false);
           setInjectCapability(event.inject ?? null);
@@ -582,6 +600,13 @@ export function useChatSocket(sessionId: string | null) {
           break;
         }
         case "limit": {
+          // A gate only exists inside a live run, so a frame that arrives with
+          // no run behind it is a question whose gate is already gone. Showing
+          // it would offer answers the server can only reject as "已过期".
+          if (!busyRef.current) {
+            setLimitRequest(null);
+            break;
+          }
           // Wind down the parked run if its budget gate times out.
           settleThinking();
           setLimitRequest({
@@ -593,6 +618,7 @@ export function useChatSocket(sessionId: string | null) {
           break;
         }
         case "turn_end": {
+          setMcpWait(null);
           // Remember which bubble this turn drew before it is finalised.
           const bubbleId = activeIdRef.current;
           // Keep busy when a queued message continues the run; the next start opens a new bubble.
@@ -628,24 +654,35 @@ export function useChatSocket(sessionId: string | null) {
           if (event.title) announceTitle(event.title);
           break;
         }
-        case "queued": {
-          const current = queuedRef.current;
-          if (current !== null)
-            updateQueued({ ...current, handle: event.handle });
+        case "queue_state":
+        case "prompt_taken": {
+          // A channel replay may be older than the snapshot sent on reconnect.
+          if (event.revision >= queueRevision.current) {
+            queueRevision.current = event.revision;
+            setQueued(event.queue);
+          }
+          if (event.type === "prompt_taken") {
+            setMcpWait(null);
+            const item = event.handle;
+            streamIdRef.current = event.stream_id;
+            setStreamId(event.stream_id);
+            updateBusy(true);
+            setMessages(prev => prev.some(message => message.id === item.id) ? prev : [...prev, {
+              id: item.id, role: "user", content: item.content, attachments: item.attachments,
+              modelKey: item.model, access: item.access, createdAt: item.created_at,
+              streaming: false, reasoning: "", events: [], trace: [],
+            }]);
+          }
           break;
         }
+        case "queued":
+          pendingOffers.current.shift();
+          break;
         case "unqueued": {
-          // `too_late` means the turn already started, so the bubble stays.
-          const current = queuedRef.current;
-          if (current?.handle?.id !== event.handle_id) break;
-          if (event.status === "revoked") {
-            // It never became a turn, so it must not stay in the transcript.
-            setMessages((prev) =>
-              prev.filter((message) => message.id !== current.bubbleId),
-            );
-            if (current.content) setRevokedDraft(current.content);
-          }
-          updateQueued(null);
+          const prompt = revoking.current.get(event.handle_id);
+          revoking.current.delete(event.handle_id);
+          if (event.status === "revoked" && prompt) restoreDraft(prompt);
+          else if (prompt) toast.info("消息已发送或已被撤回");
           break;
         }
         case "stop_ack": {
@@ -655,7 +692,34 @@ export function useChatSocket(sessionId: string | null) {
           }
           break;
         }
+        case "offer_rejected": {
+          const offer = event.handle_id ? null : pendingOffers.current.shift();
+          if (offer) restoreDraft(offer);
+          stoppingRef.current = false;
+          setStopping(false);
+          toast.error(event.message);
+          break;
+        }
+        case "reject": {
+          // No run was started: keep the old failure on a rejected retry.
+          const prompt = awaitingStart.current;
+          awaitingStart.current = null;
+          if (prompt) {
+            setMessages((prev) => prev.filter((item) => item.id !== prompt.id));
+            setUnsent(prompt);
+          }
+          if (!event.stream_id) updateBusy(false);
+          toast.error(event.message);
+          break;
+        }
         case "error": {
+          if (!event.stream_id && !isMockMode()) {
+            // A late tool/confirmation reply is not the running turn's error.
+            toast.error(event.message);
+            break;
+          }
+          awaitingStart.current = null;
+          setMcpWait(null);
           flush();
           // Show errors that arrive before any assistant delta.
           const id = activeIdRef.current ?? ensureAssistant();
@@ -668,22 +732,27 @@ export function useChatSocket(sessionId: string | null) {
                     // A failed turn is stored too, so a fork from this bubble has an address.
                     id: errorId ?? message.id,
                     error: event.message,
+                    emptyResponse: Boolean(event.empty_response),
                     streaming: false,
                   }
                 : message,
             ),
           );
-          activeIdRef.current = null;
-          updateBusy(false);
+          // Keep the bubble address for turn_end (usage) and wait for done
+          // before enabling another send, including after a failed turn.
+          activeIdRef.current = errorId ?? id;
           setRunningTools({});
           break;
         }
         case "done": {
+          setMcpWait(null);
+          awaitingStart.current = null;
           // Preserve errors when a failed run emits its terminating done event.
           finalizeAssistant({ usage: event.usage ?? null, live: null });
           setLiveUsage(null);
           setRunningTools({});
-          updateQueued(null);
+          if (!isMockMode()) setQueued([]);
+          streamIdRef.current = null;
           stoppingRef.current = false;
           setStopping(false);
           setInjectCapability(null);
@@ -745,24 +814,32 @@ export function useChatSocket(sessionId: string | null) {
       pushDelta,
       settleThinking,
       updateBusy,
-      updateQueued,
+      restoreDraft,
     ],
   );
 
   const connect = useCallback(() => {
     const id = sessionRef.current;
     if (!id) return;
+    if (socketRef.current && socketRef.current.readyState <= WebSocket.OPEN) return;
+    if (retryRef.current !== null) {
+      window.clearTimeout(retryRef.current);
+      retryRef.current = null;
+    }
     manualClose.current = false;
-    const socket = new WebSocket(wsUrl(id));
+    const socket = new WebSocket(wsUrl(id) + (busyRef.current ? "&sync=1" : ""));
     socketRef.current = socket;
     setConnection("connecting");
 
     socket.onopen = () => {
+      if (socket !== socketRef.current) return;
+      queueRevision.current = -1;
       reconnectAttempt.current = 0;
       setConnection("open");
     };
 
     socket.onmessage = (event) => {
+      if (socket !== socketRef.current) return;
       try {
         handleEvent(JSON.parse(event.data) as StreamEvent);
       } catch {
@@ -771,9 +848,16 @@ export function useChatSocket(sessionId: string | null) {
     };
 
     socket.onclose = () => {
+      if (socket !== socketRef.current) return;
+      setMcpWait(null);
       setConnection("closed");
       if (manualClose.current) return;
       if (sessionRef.current !== id) return;
+      if (pendingOffers.current.length || revoking.current.size) {
+        for (const offer of pendingOffers.current.splice(0)) restoreDraft(offer);
+        revoking.current.clear();
+        toast.warning("连接中断，请核对待发送列表和历史记录后再操作");
+      }
       const delay =
         RECONNECT_DELAYS[
           Math.min(reconnectAttempt.current, RECONNECT_DELAYS.length - 1)
@@ -785,7 +869,7 @@ export function useChatSocket(sessionId: string | null) {
     socket.onerror = () => {
       // `onclose` follows; nothing to do but let the retry run.
     };
-  }, [handleEvent]);
+  }, [handleEvent, restoreDraft]);
 
   const disconnect = useCallback(() => {
     manualClose.current = true;
@@ -795,6 +879,7 @@ export function useChatSocket(sessionId: string | null) {
     }
     socketRef.current?.close();
     socketRef.current = null;
+    setMcpWait(null);
     setConnection("closed");
   }, []);
 
@@ -847,11 +932,14 @@ export function useChatSocket(sessionId: string | null) {
       activeIdRef.current = null;
       streamIdRef.current = null;
       setStreamId(null);
+      setMcpWait(null);
       updateBusy(false);
       setLiveUsage(null);
       setPendingConfirms([]);
       setRunningTools({});
-      updateQueued(null);
+      // A gate belongs to the run that asked; another session cannot answer it.
+      setLimitRequest(null);
+      setQueued([]);
       stoppingRef.current = false;
       setStopping(false);
       setInjectCapability(null);
@@ -903,6 +991,9 @@ export function useChatSocket(sessionId: string | null) {
                 trace,
                 streaming: false,
                 error: entry.error ?? undefined,
+                emptyResponse: entry.empty_response ?? undefined,
+                access: entry.access,
+                modelKey: entry.model_key,
                 usage: entry.usage ?? null,
                 attachments: entry.attachments ?? [],
                 sections: entry.sections ?? [],
@@ -935,6 +1026,17 @@ export function useChatSocket(sessionId: string | null) {
     disconnect();
     connect();
   }, [connect, disconnect, loadSession, sessionId]);
+
+  resync.current = () => {
+    if (!sessionId) return;
+    const uncertain = awaitingStart.current;
+    awaitingStart.current = null;
+    if (uncertain) {
+      setUnsent(uncertain);
+      toast.warning("连接中断，已恢复未确认的草稿。请核对历史后再发送。");
+    }
+    void loadSession(sessionId);
+  };
 
   // Reset + reconnect whenever the session changes.
   useEffect(() => {
@@ -992,20 +1094,21 @@ export function useChatSocket(sessionId: string | null) {
       }
 
       // Optimistic user bubble; the server appends its own copy to history.
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: crypto.randomUUID(),
-          role: "user",
-          content: text,
-          reasoning: "",
-          events: [],
-          trace: [],
-          streaming: false,
-          attachments,
-          createdAt: Date.now() / 1000,
-        },
-      ]);
+      const prompt: ChatMessage = {
+        id: clientId(),
+        role: "user",
+        content: text,
+        reasoning: "",
+        events: [],
+        trace: [],
+        streaming: false,
+        attachments,
+        access,
+        modelKey: model,
+        createdAt: Date.now() / 1000,
+      };
+      awaitingStart.current = prompt;
+      setMessages((prev) => [...prev, prompt]);
       pendingRef.current = { text: "", reasoning: "" };
       activeIdRef.current = null;
       // Reset reasoning measurements when a new turn starts.
@@ -1034,7 +1137,7 @@ export function useChatSocket(sessionId: string | null) {
           type: "send",
           session_id: sessionId,
           message: text,
-          attachments,
+          attachments: attachments.map(wireAttachment),
           model: model ?? undefined,
           // Treat access as a request; the server narrows it against the preset.
           access: access ?? undefined,
@@ -1045,8 +1148,22 @@ export function useChatSocket(sessionId: string | null) {
     [clearMock, connect, handleEvent, sessionId, updateBusy],
   );
 
+  const skipMcp = useCallback(() => {
+    const socket = socketRef.current;
+    if (!mcpWait || mcpWait.skipping || mcpWait.session_id !== sessionRef.current ||
+        mcpWait.stream_id !== streamIdRef.current || stoppingRef.current) return;
+    if (!socket || socket.readyState !== WebSocket.OPEN) {
+      toast.error("连接已断开，无法跳过本轮等待");
+      return;
+    }
+    socket.send(JSON.stringify({
+      type: "mcp_skip", session_id: mcpWait.session_id, stream_id: mcpWait.stream_id,
+    }));
+    setMcpWait(prev => prev?.stream_id === mcpWait.stream_id ? { ...prev, skipping: true } : prev);
+  }, [mcpWait]);
+
   const stop = useCallback(
-    (mode: StopMode = "graceful") => {
+    (mode: StopMode = "graceful", clearQueue = false) => {
       clearMock();
       const socket = socketRef.current;
       if (socket && socket.readyState === WebSocket.OPEN && sessionId) {
@@ -1054,10 +1171,15 @@ export function useChatSocket(sessionId: string | null) {
         stoppingRef.current = true;
         setStopping(true);
         socket.send(
-          JSON.stringify({ type: "stop", session_id: sessionId, mode }),
+          JSON.stringify({ type: "stop", session_id: sessionId, stream_id: streamIdRef.current, mode, clear_queue: clearQueue }),
         );
         return;
       }
+      if (!isMockMode()) {
+        toast.error("连接已断开，无法停止本轮");
+        return;
+      }
+      if (clearQueue) setQueued([]);
       finalizeAssistant();
       streamIdRef.current = null;
       setRunningTools({});
@@ -1065,91 +1187,73 @@ export function useChatSocket(sessionId: string | null) {
     [clearMock, finalizeAssistant, sessionId],
   );
 
-  /**
-   * Queue a message for the next turn and end this one.
-   *
-   * Sent as one frame so the server can keep the two halves atomic: offering
-   * first, then stopping. A stop that succeeded while the offer failed would
-   * leave the user with no run and no message.
-   */
-  const offerPrompt = useCallback(
-    (
-      text: string,
-      attachments: ChatMessage["attachments"] = [],
-      mode: StopMode = "graceful",
-    ) => {
-      const socket = socketRef.current;
-      const body = text.trim();
-      if (!sessionId || (!body && attachments.length === 0)) return false;
-      if (isMockMode() || !socket || socket.readyState !== WebSocket.OPEN) {
-        return false;
-      }
-      // Draw queued prompts immediately; the server does not echo them.
-      const bubbleId = crypto.randomUUID();
-      // Offering again replaces the previous one, bubble included.
-      const previous = queuedRef.current;
-      updateQueued({ bubbleId, content: body, attachments, handle: null });
-      setMessages((prev) => [
-        ...prev.filter((message) => message.id !== previous?.bubbleId),
-        {
-          id: bubbleId,
-          role: "user",
-          content: body,
-          reasoning: "",
-          events: [],
-          trace: [],
-          streaming: false,
-          attachments,
-          createdAt: Date.now() / 1000,
-        },
-      ]);
+  // In browser-only demo mode there is no chain driver on the server.
+  useEffect(() => {
+    if (busy || !isMockMode() || !queued.length) return;
+    const [next, ...rest] = queued;
+    if (send(next.content, next.attachments, next.model, next.access)) setQueued(rest);
+  }, [busy, queued, send]);
+
+  const offerPrompt = useCallback((
+    text: string,
+    attachments: QueuedPromptHandle["attachments"],
+    mode?: StopMode,
+    model?: string | null,
+    access?: string,
+  ) => {
+    const content = text.trim();
+    if (!sessionId || (!content && !attachments.length)) return false;
+    const interrupt = mode === "immediate";
+    if (isMockMode()) {
+      const item = { id: clientId(), content, attachments, model, access, created_at: Date.now() / 1000 };
+      setQueued(prev => interrupt ? [item, ...prev] : [...prev, item]);
+      if (interrupt) stop("immediate");
+      return true;
+    }
+    const socket = socketRef.current;
+    if (!socket || socket.readyState !== WebSocket.OPEN) return false;
+    pendingOffers.current.push({ content, attachments });
+    if (interrupt) {
       stoppingRef.current = true;
       setStopping(true);
-      socket.send(
-        JSON.stringify({
-          type: "prompt_offer",
-          session_id: sessionId,
-          message: body,
-          attachments,
-          mode,
-          stop: true,
-        }),
-      );
-      return true;
-    },
-    [sessionId, updateQueued],
-  );
+    }
+    socket.send(JSON.stringify({
+      type: "prompt_offer", session_id: sessionId, stream_id: streamIdRef.current,
+      message: content, attachments: attachments.map(wireAttachment), model, access, mode, stop: interrupt,
+    }));
+    return true;
+  }, [sessionId, stop]);
 
-  /** Forget the text restored into the composer after a revocation. */
-  const clearRevokedDraft = useCallback(() => setRevokedDraft(null), []);
-
-  /** Withdraw a queued message that has not started yet. */
-  const revokePrompt = useCallback(() => {
-    const socket = socketRef.current;
-    const current = queuedRef.current;
-    if (!sessionId || !current) return;
-    if (!current.handle || !socket || socket.readyState !== WebSocket.OPEN) {
-      // Nothing reached the server, so dropping it locally is the whole revoke.
-      setMessages((prev) =>
-        prev.filter((message) => message.id !== current.bubbleId),
-      );
-      if (current.content) setRevokedDraft(current.content);
-      updateQueued(null);
+  const changePrompt = useCallback((id: string, promote: boolean) => {
+    const item = queued.find(prompt => prompt.id === id);
+    if (!item || !sessionId || revoking.current.has(id)) return;
+    if (isMockMode()) {
+      setQueued(prev => [...(promote ? [item] : []), ...prev.filter(entry => entry.id !== id)]);
+      if (promote) stop("immediate");
+      else restoreDraft(item);
       return;
     }
-    socket.send(
-      JSON.stringify({
-        type: "prompt_revoke",
-        session_id: sessionId,
-        handle_id: current.handle.id,
-      }),
-    );
-  }, [sessionId, updateQueued]);
+    const socket = socketRef.current;
+    if (!socket || socket.readyState !== WebSocket.OPEN) {
+      toast.error("连接已断开，待发送列表未修改");
+      return;
+    }
+    if (promote) {
+      stoppingRef.current = true;
+      setStopping(true);
+    } else revoking.current.set(id, item);
+    socket.send(JSON.stringify({
+      type: promote ? "prompt_promote" : "prompt_revoke", session_id: sessionId,
+      stream_id: streamIdRef.current, handle_id: id,
+    }));
+  }, [queued, restoreDraft, sessionId, stop]);
+  const revokePrompt = useCallback((id: string) => changePrompt(id, false), [changePrompt]);
+  const promotePrompt = useCallback((id: string) => changePrompt(id, true), [changePrompt]);
 
   /**
    * Re-run the prompt behind a failed turn.
    *
-   * The failed bubble is dropped and the *previous user message* is sent again,
+   * Keep the failed bubble and send the previous user message again,
    * rather than asking the server to regenerate: the history already holds that
    * exchange, and a retry is a new turn everywhere else in the app too, so a
    * silent rewrite would describe a conversation that never happened.
@@ -1157,16 +1261,12 @@ export function useChatSocket(sessionId: string | null) {
    * Returns `false` when there is nothing to retry, or when the socket is down
    * (`send` already kicks off a reconnect, so the button stays usable).
    */
-  const retry = useCallback(() => {
+  const retry = useCallback((messageId: string, model: string | null, access: string) => {
     const list = messagesRef.current;
-    let failed = -1;
-    for (let index = list.length - 1; index >= 0; index -= 1) {
-      if (list[index].role === "assistant" && list[index].error) {
-        failed = index;
-        break;
-      }
-    }
-    if (failed < 0) return false;
+    const failed = list.findIndex((message) => message.id === messageId);
+    const target = list[failed];
+    if (target?.role !== "assistant" || !target.error || target.emptyResponse)
+      return false;
 
     let prompt: ChatMessage | null = null;
     for (let index = failed - 1; index >= 0; index -= 1) {
@@ -1178,9 +1278,9 @@ export function useChatSocket(sessionId: string | null) {
     if (!prompt || (!prompt.content && !prompt.attachments?.length))
       return false;
 
-    const failedId = list[failed].id;
-    setMessages((prev) => prev.filter((message) => message.id !== failedId));
-    return send(prompt.content, prompt.attachments ?? []);
+    const modes = ["readonly", "workspace", "full"];
+    const cap = Math.min(modes.indexOf(prompt.access ?? "readonly"), modes.indexOf(access));
+    return send(prompt.content, prompt.attachments ?? [], prompt.modelKey ?? model, modes[cap] ?? "readonly");
   }, [send]);
 
   /**
@@ -1196,35 +1296,46 @@ export function useChatSocket(sessionId: string | null) {
     async (
       messageId: string,
       content: string,
-      attachments?: ChatMessage["attachments"],
-      model?: string | null,
+      attachments: ChatMessage["attachments"],
+      model: string | null,
+      access: string,
+      agent: string,
+      workspace: string | null,
     ) => {
       const text = content.trim();
       const list = messagesRef.current;
       const index = list.findIndex((message) => message.id === messageId);
-      if (!text || index < 0 || !sessionId) return false;
+      if ((!text && !attachments?.length) || index < 0 || !sessionId) return false;
       const target = list[index];
       if (!isMockMode()) {
+        if (socketRef.current?.readyState !== WebSocket.OPEN) {
+          toast.error("连接已断开，未修改原消息");
+          return false;
+        }
         try {
           await api.editMessage(sessionId, {
             content: text,
             // A mismatch means this transcript is stale; the server refuses it.
-            expected: target.content || undefined,
+            expected: target.content,
+            expected_id: target.id,
+            agent,
+            workspace: workspace ?? undefined,
+            has_attachments: Boolean(attachments?.length),
             // Re-pointing the turn is part of the edit, not a separate action.
             model: model ?? undefined,
           });
         } catch (error) {
           toast.error(String(error).replace(/^Error:\s*/, ""));
-          // A refusal means this transcript is behind the server, so resync.
-          void reload();
+          // Keep the editor and its draft visible on validation failure.
           return false;
         }
       }
       const resend = () => {
-        updateQueued(null);
+        setQueued([]);
         setMessages((prev) => prev.slice(0, index));
-        const sent = send(text, attachments ?? target.attachments ?? [], model);
+        const sent = send(text, attachments ?? target.attachments ?? [], model, access);
         if (!sent) {
+          setUnsent({ ...target, content: text, attachments: attachments ?? target.attachments });
           // The rollback already happened on disk; resync so the screen agrees.
           void reload();
           toast.error("连接已断开，已回滚这条消息，请稍后重新发送");
@@ -1237,7 +1348,33 @@ export function useChatSocket(sessionId: string | null) {
       resend();
       return true;
     },
-    [reload, send, sessionId, updateQueued],
+    [reload, send, sessionId],
+  );
+
+  /** Retry on the server; only a confirmed start replaces the failure bubble. */
+  const retryEmpty = useCallback(
+    (messageId: string, model: string | null, access: string) => {
+      const list = messagesRef.current;
+      const last = list.at(-1);
+      if (!sessionId || last?.id !== messageId || !last.emptyResponse || busyRef.current)
+        return false;
+      if (isMockMode()) {
+        const prompt = list.at(-2);
+        if (prompt?.role !== "user") return false;
+        setMessages((prev) => prev.slice(0, -2));
+        return send(prompt.content, prompt.attachments, model, access);
+      }
+      const socket = socketRef.current;
+      if (socket?.readyState !== WebSocket.OPEN) {
+        connect();
+        toast.error("连接已断开，原消息仍保留，请稍后重试");
+        return false;
+      }
+      socket.send(JSON.stringify({ type: "retry", session_id: sessionId, entry_id: messageId, model, access }));
+      updateBusy(true);
+      return true;
+    },
+    [connect, send, sessionId, updateBusy],
   );
 
   /**
@@ -1386,18 +1523,22 @@ export function useChatSocket(sessionId: string | null) {
       pendingConfirms,
       todos,
       injectCapability,
-      queuedPrompt,
+      queued,
       stopping,
       send,
       stop,
       offerPrompt,
       revokePrompt,
-      revokedDraft,
-      clearRevokedDraft,
+      promotePrompt,
+      unsent,
+      setUnsent,
       retry,
+      retryEmpty,
       editPrompt,
       limitRequest,
       resolveLimit,
+      mcpWait: mcpWait?.session_id === sessionId && !stopping ? mcpWait : null,
+      skipMcp,
       sendConfirm,
       runningTools,
       cancelTool,
@@ -1417,18 +1558,22 @@ export function useChatSocket(sessionId: string | null) {
       pendingConfirms,
       todos,
       injectCapability,
-      queuedPrompt,
+      queued,
       stopping,
       send,
       stop,
       offerPrompt,
       revokePrompt,
-      revokedDraft,
-      clearRevokedDraft,
+      promotePrompt,
+      unsent,
       retry,
+      retryEmpty,
       editPrompt,
       limitRequest,
       resolveLimit,
+      mcpWait,
+      sessionId,
+      skipMcp,
       sendConfirm,
       runningTools,
       cancelTool,

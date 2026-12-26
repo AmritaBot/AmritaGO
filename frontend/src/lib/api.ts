@@ -15,6 +15,12 @@ export interface UsageTotals {
   currency: string;
 }
 
+export interface ContextEstimate {
+  system: number;
+  tools: number;
+  messages: number;
+}
+
 export interface TurnUsage {
   prompt_tokens: number;
   completion_tokens: number;
@@ -25,11 +31,16 @@ export interface TurnUsage {
   cost: number | null;
   currency: string;
   tokens_per_second: number | null;
+  last_ttft_ms?: number | null;
+  last_output_tps?: number | null;
+  last_output_tps_estimated?: boolean;
+  reasoning_tokens?: number | null;
   duration_ms: number | null;
   generation_ms: number | null;
   started_at: number | null;
   finished_at: number | null;
   context_tokens: number | null;
+  context_estimate?: ContextEstimate | null;
   max_context: number | null;
   context_percent: number | null;
   /** Messages the next request will carry (system prompt + tool results included). */
@@ -102,6 +113,8 @@ export interface AnswerSection {
 }
 
 export interface HistoryEntry {
+  access?: string | null;
+  model_key?: string | null;
   id: string;
   role: "user" | "assistant" | "system" | "tool";
   content: string;
@@ -111,12 +124,14 @@ export interface HistoryEntry {
   /** Step narration boundaries; empty when the workflow has no steps. */
   sections?: AnswerSection[];
   error?: string | null;
+  /** The turn failed because the model returned no text; the bubble offers a retry. */
+  empty_response?: boolean;
   usage?: TurnUsage | null;
   steps?: number;
   tool_calls?: number;
   workflow?: string | null;
   agent?: string | null;
-  attachments?: Attachment[];
+  attachments?: PromptAttachment[];
 }
 
 export interface AppSettings {
@@ -241,6 +256,23 @@ export interface Attachment {
   url?: string | null;
 }
 
+export type MentionCandidate =
+  | { kind: "file"; path: string; name: string; size: number }
+  | { kind: "session"; sessionId: string; name: string };
+
+export type Reference = { id: string; name: string; url?: never } & (
+  | { kind: "file"; path: string; startLine?: number; endLine?: number }
+  | { kind: "session"; sessionId: string; path?: never }
+);
+
+export type PromptAttachment = Reference | {
+  id: string;
+  kind: "image" | "text";
+  name: string;
+  path?: string | null;
+  url?: string | null;
+};
+
 export interface PresetPayload {
   name: string;
   model: string;
@@ -338,7 +370,9 @@ export interface InjectCapability {
 export interface QueuedPromptHandle {
   id: string;
   content: string;
-  attachments: Attachment[];
+  attachments: PromptAttachment[];
+  model?: string | null;
+  access?: string | null;
   created_at: number;
 }
 
@@ -413,10 +447,8 @@ export interface ToolTree {
   preset_pinned: boolean;
 }
 
-export interface MCPSource {
-  name: string;
-  transport: string;
-  enabled: boolean;
+export interface MCPSource extends MCPServerInput {
+  id: string;
   connected: boolean;
   tools: string[];
 }
@@ -454,6 +486,7 @@ export interface PluginSnapshot {
 
 /** One live terminal session, as the shell plugin sees it. */
 export interface ShellRun {
+  source?: "user" | "agent";
   command: string;
   exit_code: number | null;
   elapsed_ms: number;
@@ -464,6 +497,13 @@ export interface ShellRun {
 }
 
 export interface ShellSession {
+  name: string;
+  session_id: string;
+  workspace: string;
+  access_mode: AccessMode;
+  active: boolean;
+  alive: boolean;
+  running: boolean;
   id: string;
   /** Family: one POSIX implementation covers both bash and zsh. */
   shell: "pwsh" | "unix";
@@ -475,7 +515,6 @@ export interface ShellSession {
   executable_configured: boolean;
   /** Codec the output was decoded with. */
   encoding?: string;
-  init_commands: string;
   started_at: number;
   runs: number;
   last: ShellRun | null;
@@ -570,13 +609,17 @@ export interface Workspace {
   last_used: number;
 }
 
-export interface MCPServer {
+export interface MCPServerInput {
   name: string;
   transport: string;
   enabled: boolean;
-  connected: boolean;
+  scope: "global" | "workspace";
+  workspace: string | null;
+}
+
+export interface MCPServer extends MCPSource {
+  connecting: boolean;
   error: string | null;
-  tools: string[];
 }
 
 export interface Usage {
@@ -640,8 +683,15 @@ export interface PluginConfigList {
 }
 
 export type StreamEvent =
+  | { type: "idle" }
+  | { type: "mcp_wait"; session_id: string; stream_id: string; servers: string[] }
+  | { type: "offer_rejected"; message: string; handle_id?: string }
+  | { type: "queue_state"; queue: QueuedPromptHandle[]; revision: number }
+  | { type: "prompt_taken"; handle: QueuedPromptHandle; queue: QueuedPromptHandle[]; revision: number; stream_id: string }
+  | { type: "reject"; message: string; stream_id?: string }
   | {
       type: "start";
+      access?: string;
       stream_id: string;
       session_id: string;
       agent: string;
@@ -653,6 +703,7 @@ export type StreamEvent =
       inject?: InjectCapability;
       /** Id of the user entry just written to history. */
       entry_id?: string;
+      retry_id?: string;
     }
   | { type: "delta"; text: string }
   | { type: "reasoning"; text: string }
@@ -671,13 +722,24 @@ export type StreamEvent =
         completion_tokens: number;
         total_tokens: number;
         requests: number;
+        /** Cache counters and the context reading, straight from Core's ledger. */
+        cache_hit?: number;
+        cache_creation?: number;
+        context_tokens?: number | null;
+        context_estimate?: ContextEstimate | null;
+        max_context?: number | null;
+        context_percent?: number | null;
+        context_messages?: number | null;
       };
     }
   | {
       type: "error";
       message: string;
+      stream_id?: string;
       entry_id?: string | null;
       progress_saved?: boolean;
+      /** The model returned nothing at all, so the bubble offers TryAgain. */
+      empty_response?: boolean;
     }
   // A turn is persisted, but the stream stays open when a queued message follows.
   | {
@@ -724,7 +786,7 @@ export type StreamEvent =
   | { type: "title"; title: string }
   | { type: "pong" };
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`/api${path}`, {
     ...init,
     headers: {
@@ -857,6 +919,11 @@ export const api = {
     ),
 
   // attachments
+  mentions: (sessionId: string, q: string, kind: "all" | "file" | "session", signal: AbortSignal) =>
+    request<{ items: MentionCandidate[]; has_more: boolean }>(
+      `/sessions/${encodeURIComponent(sessionId)}/mentions?${new URLSearchParams({ q, kind })}`,
+      { signal },
+    ),
   uploadAttachment: (payload: {
     kind: "image" | "text";
     name?: string;
@@ -925,14 +992,20 @@ export const api = {
 
   // plugins and capabilities
   listPlugins: () => request<PluginSnapshot>("/plugins"),
-  shells: () =>
-    request<{
-      available: string[];
-      sessions: ShellSession[];
-      spool: string;
-    }>("/shells"),
-  closeShell: (sessionId: string) =>
-    request<{ ok: boolean }>(`/shells/${encodeURIComponent(sessionId)}`, {
+  shellSessions: (sessionId: string, access: AccessMode) =>
+    request<{ available: string[]; sessions: ShellSession[] }>(
+      `/sessions/${encodeURIComponent(sessionId)}/shells?access=${access}`,
+    ),
+  createShell: (sessionId: string, access: AccessMode, shell: ShellSession["shell"], name: string) =>
+    request<ShellSession>(`/sessions/${encodeURIComponent(sessionId)}/shells`, {
+      method: "POST", body: JSON.stringify({ shell, name, access }),
+    }),
+  selectShell: (sessionId: string, access: AccessMode, id: string) =>
+    request<{ ok: boolean }>(`/sessions/${encodeURIComponent(sessionId)}/shells/${encodeURIComponent(id)}/select?access=${access}`, {
+      method: "POST",
+    }),
+  resetShell: (sessionId: string, id: string) =>
+    request<{ ok: boolean }>(`/sessions/${encodeURIComponent(sessionId)}/shells/${encodeURIComponent(id)}`, {
       method: "DELETE",
     }),
   toolTree: (agent?: string) =>
@@ -1007,23 +1080,31 @@ export const api = {
     }),
 
   // mcp
-  listMcp: () => request<{ servers: MCPServer[] }>("/mcp"),
-  saveMcp: (server: { name: string; transport: string; enabled: boolean }) =>
+  listMcp: (workspace?: string | null) =>
+    request<{ servers: MCPServer[] }>(
+      workspace ? `/mcp?workspace=${encodeURIComponent(workspace)}` : "/mcp",
+    ),
+  saveMcp: (server: MCPServerInput) =>
     request<MCPServer>("/mcp", {
       method: "POST",
       body: JSON.stringify(server),
     }),
-  deleteMcp: (name: string) =>
-    request<{ ok: boolean }>(`/mcp/${encodeURIComponent(name)}`, {
+  updateMcp: (id: string, server: MCPServerInput) =>
+    request<MCPServer>(`/mcp/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify(server),
+    }),
+  deleteMcp: (id: string) =>
+    request<{ ok: boolean }>(`/mcp/${encodeURIComponent(id)}`, {
       method: "DELETE",
     }),
-  toggleMcp: (name: string, enabled: boolean) =>
+  toggleMcp: (id: string, enabled: boolean) =>
     request<MCPServer>(
-      `/mcp/${encodeURIComponent(name)}/toggle?enabled=${enabled}`,
+      `/mcp/${encodeURIComponent(id)}/toggle?enabled=${enabled}`,
       { method: "POST" },
     ),
-  reconnectMcp: (name: string) =>
-    request<MCPServer>(`/mcp/${encodeURIComponent(name)}/reconnect`, {
+  reconnectMcp: (id: string) =>
+    request<MCPServer>(`/mcp/${encodeURIComponent(id)}/reconnect`, {
       method: "POST",
     }),
 
@@ -1109,7 +1190,15 @@ export const api = {
    */
   editMessage: (
     id: string,
-    payload: { content: string; expected?: string; model?: string },
+    payload: {
+      content: string;
+      expected?: string;
+      expected_id?: string;
+      model?: string;
+      workspace?: string;
+      agent?: string;
+      has_attachments?: boolean;
+    },
   ) =>
     request<{
       ok: boolean;
@@ -1145,17 +1234,11 @@ export const api = {
       detail: string;
     }>(`/sessions/${id}/compact`, { method: "POST" }),
 
-  // shells
-  listShells: () =>
-    request<{
-      available: string[];
-      sessions: { shell: string; cwd: string }[];
-    }>("/shells"),
-
   // streams
   streamState: (sessionId: string) =>
     request<{
       active: boolean;
+      queue: QueuedPromptHandle[];
       stream_id?: string;
       bytes?: number;
       error?: string | null;

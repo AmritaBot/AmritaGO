@@ -73,6 +73,39 @@ export function wantsRetryDemo(prompt: string): boolean {
   return /重试|请求失败|retry|fail/i.test(prompt);
 }
 
+/**
+ * Empty-answer demo: the model streams thinking and then nothing at all, so
+ * the guard's notice and its TryAgain button can be checked offline.
+ */
+export function wantsEmptyDemo(prompt: string): boolean {
+  return /空回答|空响应|没有返回|empty/i.test(prompt);
+}
+
+/**
+ * Math demo: inline, display, and a matrix, so the KaTeX path and the
+ * `$$`-repair during streaming can be checked without a provider.
+ */
+export function wantsMathDemo(prompt: string): boolean {
+  return /公式|数学|math|latex|katex|\$\$/i.test(prompt);
+}
+
+/**
+ * Masking demo: a `<pwd>` chip plus a credential-shaped string. The reply itself
+ * is not masked (only a sent bubble is), so the chip is what this shows; the
+ * key is there to be copied into the next prompt.
+ */
+export function wantsMaskDemo(prompt: string): boolean {
+  return /掩码|密码|pwd|secret|换行|breaks/i.test(prompt);
+}
+
+/**
+ * Half-written-syntax demo: every inline construct is briefly unterminated while
+ * it streams, which is what `remend` exists to cover.
+ */
+export function wantsHalfSyntaxDemo(prompt: string): boolean {
+  return /半截|未闭合|remend|incomplete/i.test(prompt);
+}
+
 /** Does the prompt ask for the plan-panel demo? */
 export function wantsTodoDemo(prompt: string): boolean {
   return /计划|待办|todo|plan/i.test(prompt);
@@ -119,6 +152,65 @@ export function isMockLimit(requestId: string): boolean {
 
 function answerFor(prompt: string): string {
   const text = prompt.toLowerCase();
+  if (wantsMathDemo(prompt)) {
+    return [
+      "## 公式渲染",
+      "",
+      "行内公式：$E = mc^2$，还有 $\\frac{a}{b}$ 与 $x_i^2$。",
+      "",
+      "块级公式：",
+      "",
+      "$$",
+      "\\int_0^1 x^2 \\,\\mathrm{d}x = \\frac{1}{3}",
+      "$$",
+      "",
+      "矩阵：",
+      "",
+      "$$",
+      "\\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix}",
+      "\\begin{pmatrix} x \\\\ y \\end{pmatrix}",
+      "=",
+      "\\begin{pmatrix} ax + by \\\\ cx + dy \\end{pmatrix}",
+      "$$",
+      "",
+      "- 行内 `$...$` 与块级 `$$...$$` 都要走 KaTeX",
+      "- 块级公式超宽时应该横向滚动，而不是把气泡撑破",
+      "- 流式过程中 `$$` 会短暂不闭合，由 remend 补上，不该闪出源码",
+      "",
+      "参考 [KaTeX 支持的语法](https://katex.org/docs/supported)。",
+    ].join("\n");
+  }
+  if (wantsMaskDemo(prompt)) {
+    return [
+      "## 掩码与换行",
+      "",
+      "芯片：<pwd>hunter2</pwd>",
+      "",
+      "源码长这样：`<pwd>hunter2</pwd>`，渲染后是可点开的芯片。",
+      "",
+      "凭据形状的字符串只在**用户气泡**里打码，回复本身不打码：",
+      "",
+      "- 提问里写一个 `sk-proj-abcdefghijklmnop`，气泡里应该显示成 `sk-proj-••••••••…mnop`",
+      "- 提问里按回车换行，气泡里就该换行，而不是被折成空格",
+      "",
+      "这两条只能靠提问本身验证：回复里的换行是 Markdown 段落，不是用户按下的回车。",
+    ].join("\n");
+  }
+  if (wantsHalfSyntaxDemo(prompt)) {
+    return [
+      "## 流式半截语法",
+      "",
+      "这一段在流式过程中会短暂出现未闭合的 **粗体**、[链接](https://example.com/very/long/path)、`行内代码` 和 $x^2$，remend 应该把它们补全成可读的样子，而不是闪出星号和括号。",
+      "",
+      "| 语法 | 半截时的样子 | 补全后 |",
+      "| --- | --- | --- |",
+      "| 粗体 | `**粗体` | **粗体** |",
+      "| 链接 | `[文字](` | [文字](https://example.com) |",
+      "| 公式 | `$$x^2` | $x^2$ |",
+      "",
+      "盯一眼流式过程比看最终结果更有意义。",
+    ].join("\n");
+  }
   if (text.includes("html") || text.includes("网页")) {
     return [
       "下面是一段可以预览的 HTML：",
@@ -321,6 +413,24 @@ export function startMockTurn({
       120 * (index + 1),
     );
   });
+
+  if (wantsEmptyDemo(prompt)) {
+    // Thinking arrives, the answer never does: the turn ends with no text and
+    // no tool call, which is exactly what the guard has to catch.
+    const now = Date.now();
+    schedule(
+      () =>
+        onEvent({
+          type: "error",
+          message: "抱歉，模型没有返回文本。",
+          entry_id: `mock-entry-${now}`,
+          empty_response: true,
+        }),
+      900,
+    );
+    schedule(() => onEvent(mockDone(900, 0)), 980);
+    return;
+  }
 
   if (wantsTodoDemo(prompt)) {
     schedule(() => onEvent({ type: "todos", todos: MOCK_TODOS }), 300);
@@ -658,6 +768,13 @@ export function startMockTurn({
           completion_tokens: 180,
           total_tokens: 222,
           requests: 1,
+          // Same shape the backend reads off Core's ledger mid-run.
+          cache_hit: 0,
+          cache_creation: 0,
+          context_tokens: 42,
+          max_context: 32000,
+          context_percent: 0.13,
+          context_messages: 2,
         },
       }),
     end,
@@ -683,7 +800,7 @@ function mockDone(duration: number, toolCalls: number): StreamEvent {
       currency: "USD",
       tokens_per_second: 40,
       duration_ms: duration,
-      generation_ms: duration,
+      generation_ms: null,
       started_at: Date.now() / 1000,
       finished_at: Date.now() / 1000,
       context_tokens: 42,
