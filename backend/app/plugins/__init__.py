@@ -67,6 +67,8 @@ class MCPDeclaration:
     enabled: bool
     connected: bool
     tools: tuple[str, ...]
+    server_id: str = ""
+    workspace: str | None = None
 
 
 @dataclass(frozen=True)

@@ -44,6 +44,12 @@ class UsageTotals(BaseModel):
         return self.model_dump()
 
 
+class ContextEstimate(BaseModel):
+    system: int
+    tools: int
+    messages: int
+
+
 class TurnUsage(BaseModel):
     prompt_tokens: int = 0
     completion_tokens: int = 0
@@ -54,11 +60,17 @@ class TurnUsage(BaseModel):
     cost: float | None = None
     currency: str = "USD"
     tokens_per_second: float | None = None
+    last_ttft_ms: float | None = None
+    last_output_tps: float | None = None
+    last_output_tps_estimated: bool = False
+    reasoning_tokens: int | None = None
     duration_ms: int | None = None
+    # Retain historical measurements; the ledger alone cannot time model generation.
     generation_ms: int | None = None
     started_at: float | None = None
     finished_at: float | None = None
     context_tokens: int | None = None
+    context_estimate: ContextEstimate | None = None
     max_context: int | None = None
     context_percent: float | None = None
     # Messages the *next* request will carry, not the visible transcript length.
@@ -121,8 +133,6 @@ def summarize(
     *,
     started_at: float,
     finished_at: float,
-    first_delta_at: float | None = None,
-    last_delta_at: float | None = None,
     fallback_usage: UniResponseUsage | None = None,
     context_tokens: int | None = None,
     context_messages: int | None = None,
@@ -150,13 +160,12 @@ def summarize(
         cache_creation = fallback_usage.cache_creation or 0
         context_tokens = context_tokens or prompt
 
-    generation_ms: int | None = None
+    # End-to-end throughput includes first-token latency and tool waits, even
+    # for providers that deliver all tokens in a single burst.
+    elapsed = max(0.0, finished_at - started_at)
     tokens_per_second: float | None = None
-    if first_delta_at is not None and last_delta_at is not None:
-        generation = last_delta_at - first_delta_at
-        if generation > 0:
-            generation_ms = int(generation * 1000)
-            tokens_per_second = round(completion / generation, 2)
+    if elapsed > 0 and (records or fallback_usage is not None):
+        tokens_per_second = round(completion / elapsed, 2)
 
     if context_tokens is None and records:
         context_tokens = records[-1].prompt_tokens
@@ -167,6 +176,7 @@ def summarize(
     cost, currency = _money(records)
 
     return TurnUsage(
+        reasoning_tokens=sum(record.reasoning_tokens or 0 for record in records) or None,
         prompt_tokens=prompt,
         completion_tokens=completion,
         total_tokens=total,
@@ -176,8 +186,7 @@ def summarize(
         cost=cost,
         currency=currency,
         tokens_per_second=tokens_per_second,
-        duration_ms=max(0, int((finished_at - started_at) * 1000)),
-        generation_ms=generation_ms,
+        duration_ms=int(elapsed * 1000),
         started_at=started_at,
         finished_at=finished_at,
         context_tokens=context_tokens,
@@ -196,6 +205,7 @@ def summarize(
 
 
 __all__ = [
+    "ContextEstimate",
     "SessionBillingBackend",
     "TurnUsage",
     "UsageTotals",

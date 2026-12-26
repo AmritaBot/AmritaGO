@@ -22,6 +22,7 @@ from app.plugins import (
 )
 from app.plugins.files import files_plugin, install_files_plugin
 from app.plugins.shell import install_shell_plugins, pwsh_plugin, unix_plugin
+from app.plugins.subagents import install_subagent_plugin
 from app.plugins.todos import install_todos_plugin
 from app.runtime.events import PluginEvent
 from app.runtime.session_memory import build_tools as build_memory_tools
@@ -48,6 +49,8 @@ def _discover_mcp() -> list[MCPDeclaration]:
             enabled=server.enabled,
             connected=server.connected,
             tools=tuple(server.tools),
+            server_id=server.id,
+            workspace=server.workspace,
         )
         for server in MCP.list_servers()
     ]
@@ -151,6 +154,7 @@ def install_builtin_plugins(runtime: PluginRuntime) -> None:
     install_files_plugin(runtime)
     install_todos_plugin(runtime)
     install_shell_plugins(runtime)
+    install_subagent_plugin(runtime)
 
 
 __all__ = [
