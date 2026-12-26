@@ -22,6 +22,7 @@ from app.runtime.sessions import (
     load_context,
     load_history,
     save_context,
+    save_meta,
 )
 
 
@@ -129,6 +130,31 @@ async def main() -> None:
     assert decision.approved is False, decision
     assert "修改" in decision.reason, decision
     assert not BROKER.parked(sid)
+
+    # Two identical prompts in different tabs must not match by text alone.
+    current = HistoryEntry(role="user", content="first")
+    await append_history(sid, current)
+    await SLOTS.slot(sid).offer(sid, QueuedPrompt(content="not dropped"))
+    try:
+        await rewrite_last_prompt(sid, "edit", expected="first", expected_id=entries[0].id)
+    except MessageEditError as exc:
+        assert "刷新" in str(exc)
+    else:
+        raise AssertionError("accepted a stale prompt id")
+    assert await SLOTS.slot(sid).peek() is not None
+    await rewrite_last_prompt(
+        sid, "", has_attachments=True, expected_id=current.id, agent="standard", workspace=DATA
+    )
+    changed = await get_meta(sid)
+    assert changed and changed.agent == "standard" and changed.workspace == DATA
+    changed.archived = True
+    await save_meta(changed)
+    try:
+        await rewrite_last_prompt(sid, "not allowed")
+    except MessageEditError as exc:
+        assert "归档" in str(exc)
+    else:
+        raise AssertionError("edited an archived session")
 
     subscription.close()
     print("message_edit ok", DATA)

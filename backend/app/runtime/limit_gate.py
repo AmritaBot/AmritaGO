@@ -56,6 +56,21 @@ class LimitGate:
             for key, item in self._pending.items()
         ]
 
+    def parked(self, session_id: str) -> bool:
+        return any(
+            item.session_id == session_id and not item.future.done()
+            for item in self._pending.values()
+        )
+
+    def is_pending(self, request_id: str) -> bool:
+        """Whether an answer could still reach the parked run.
+
+        A replayed `limit` whose gate is gone would pop a card whose only
+        possible outcome is "已过期", so the drain asks this before forwarding
+        one; the browser never has to show a question it cannot answer.
+        """
+        return request_id in self._pending
+
     async def ask(
         self,
         channel: Any,

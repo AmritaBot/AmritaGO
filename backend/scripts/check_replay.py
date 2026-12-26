@@ -1,6 +1,6 @@
 """Reconnect-replay test: drop the socket mid-answer, then reattach.
 
-Requires the app on :8000 and the mock provider on :8099.
+Runs against a temporary app and a deliberately slow local mock.
 
     .venv/Scripts/python.exe scripts/check_replay.py
 
@@ -13,12 +13,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 
 import httpx
 import websockets
-
-BASE = "http://127.0.0.1:8000"
-WS = "ws://127.0.0.1:8000/api/ws/chat"
+from check_empty_response import BASE, MOCK_PORT, WS, _start_app, _start_mock, _wait_http
 
 
 async def read_until_done(ws, *, stop_after: int | None = None) -> tuple[list[dict], bool]:
@@ -38,23 +37,18 @@ async def read_until_done(ws, *, stop_after: int | None = None) -> tuple[list[di
 
 async def main() -> int:
     async with httpx.AsyncClient(base_url=BASE, timeout=60) as client:
-        await client.post(
-            "/api/presets",
+        provider = await client.post(
+            "/api/providers",
             json={
-                "name": "mock",
-                "model": "mock-model",
-                "base_url": "http://127.0.0.1:8099/v1",
+                "name": "replay",
+                "base_url": f"http://127.0.0.1:{MOCK_PORT}/v1",
                 "api_key": "sk-mock",
                 "protocol": "openai",
-                "max_context": 32000,
-                "max_output": 4000,
-                "temperature": 0.3,
-                "top_p": 0.9,
-                "stream": True,
-                "thinking": False,
+                "models": [{"id": "mock-model"}],
             },
         )
-        await client.post("/api/presets/mock/activate")
+        key = provider.raise_for_status().json()["id"] + "::mock-model"
+        (await client.post("/api/models/activate", json={"key": key})).raise_for_status()
         session_id = (await client.post("/api/sessions", json={"title": "replay"})).json()["id"]
     print("session:", session_id)
 
@@ -66,7 +60,7 @@ async def main() -> int:
                     "type": "send",
                     "session_id": session_id,
                     "message": "请流式输出一段长文本",
-                    "preset": "mock",
+                    "model": key,
                 }
             )
         )
@@ -102,13 +96,18 @@ async def main() -> int:
         assert roles.count("assistant") == 1, roles
         assert history["entries"][-1]["content"].strip() == text.strip()
 
-        await client.delete(f"/api/sessions/{session_id}")
-        await client.delete("/api/presets/mock")
-        await client.patch("/api/settings", json={"active_preset": "default"})
-
     print("REPLAY OK")
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(asyncio.run(main()))
+    os.environ["MOCK_CHUNK_DELAY"] = "0.06"
+    mock = _start_mock(False)
+    app = _start_app()
+    try:
+        _wait_http(BASE + "/api/settings")
+        raise SystemExit(asyncio.run(main()))
+    finally:
+        for proc in (app, mock):
+            proc.terminate()
+            proc.wait(timeout=10)

@@ -3,7 +3,7 @@
 Run: `uv run --no-sync python scripts/check_inject.py`
 
 Covers the parts that are pure logic — capability declaration, registration-time
-validation, and the single-slot semantics including the revoke races. The live
+validation, and FIFO/priority semantics including the revoke races. The live
 stop path needs a model and is exercised by `scripts/e2e_inject.py`.
 """
 
@@ -74,13 +74,10 @@ async def check_slot() -> None:
     first = await slot.offer("s1", QueuedPrompt(content="一"))
     assert first.replaced is None
 
-    # Replacing an occupied slot returns its old handle so the caller can restore that text.
     second = await slot.offer("s1", QueuedPrompt(content="二"))
-    assert second.replaced is not None and second.replaced.id == first.handle.id
-
-    # The replaced handle is gone: revoking it is a miss, not a success.
-    assert await slot.revoke(first.handle.id) is RevokeStatus.NOT_FOUND
-    assert await slot.peek() is not None
+    assert second.replaced is None
+    assert await slot.peek() == first.handle
+    assert await slot.take() == first.handle
 
     taken = await slot.take()
     assert taken is not None and taken.id == second.handle.id
@@ -96,6 +93,23 @@ async def check_slot() -> None:
 
     # Revoke is idempotent.
     assert await slot.revoke(third.handle.id) is RevokeStatus.NOT_FOUND
+    a = await slot.offer("s1", QueuedPrompt(content="A"))
+    b = await slot.offer("s1", QueuedPrompt(content="B"))
+    c = await slot.offer("s1", QueuedPrompt(content="C"), priority=True)
+    assert await slot.peek() == c.handle
+    assert await slot.promote(b.handle.id)
+    assert await slot.take() == b.handle
+    assert not await slot.promote(b.handle.id)
+    assert await slot.take() == c.handle
+    assert await slot.take() == a.handle
+    assert slot.snapshot()["queue"] == []
+    for i in range(20):
+        h = (await slot.offer("s1", QueuedPrompt(content=str(i)))).handle
+        if i % 2:
+            outcome, taken = await asyncio.gather(slot.revoke(h.id), slot.take())
+        else:
+            taken, outcome = await asyncio.gather(slot.take(), slot.revoke(h.id))
+        assert (outcome, taken) in {(RevokeStatus.REVOKED, None), (RevokeStatus.TOO_LATE, h)}
     print("slot ok")
 
 

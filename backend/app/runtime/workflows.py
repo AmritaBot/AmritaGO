@@ -15,7 +15,8 @@ from typing import Any
 
 from amrita_core.agent.strategy import AgentStrategy
 from amrita_core.builtins.agent import NoActionAgentStrategy
-from amrita_core.chatmanager import _step_workflow_rendered
+from amrita_core.chatmanager import step_workflow_rendered
+from amrita_core.enums import SuspendEnum
 from amrita_sense import NodeComposeRendered
 from amrita_sense.node.abc_base import AbstractCompose
 from amrita_sense.node.core import BaseNode
@@ -35,8 +36,8 @@ MODE_LABELS: dict[str, str] = {
     "step": "步进 ReAct",
 }
 
-# STEP_EXEC recurs each tool round, allowing graceful stops before model requests.
-STEP_SUSPEND_POINT = "ChatObject::single_tool_call"
+# Core checks its stop flag before entering the next step iteration.
+STEP_SUSPEND_POINT = SuspendEnum.STEP_BOUNDARY.value
 
 
 def _collect_tags(graph: NodeComposeRendered | None) -> set[str] | None:
@@ -150,7 +151,7 @@ BUILTIN_WORKFLOWS: dict[str, WorkflowSpec] = {
         description="先把任务拆解成多步计划，再逐步执行；每一步有独立预算与进度事件。",
         strategy=LimitAwareStrategy,
         mode="step",
-        pipeline=_step_workflow_rendered,
+        pipeline=step_workflow_rendered,
         hint="适合多步骤的复杂任务；开头会多一次「拆解」请求，简单问题不要用。",
         # Graceful stops can pause only at a model-round boundary.
         inject=InjectSpec(

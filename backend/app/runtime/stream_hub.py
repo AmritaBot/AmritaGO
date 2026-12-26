@@ -15,13 +15,11 @@ import uuid
 from io import StringIO
 from typing import TYPE_CHECKING, Any
 
-from amrita_sense.streaming import SuspendObjectStream
+from amrita_core.interaction import InteractionInbox, StopMode
 
 # Deferred `InjectSpec` import avoids a cycle with `prompt_inject`.
 if TYPE_CHECKING:
     from app.runtime.prompt_inject import InjectSpec
-
-_TERMINAL = {"done", "error"}
 
 
 class StreamChannel:
@@ -36,9 +34,7 @@ class StreamChannel:
         self.error: str | None = None
         # Cut off at the gate: nothing follows, no summary and no last model call.
         self.aborted = False
-        # Checked at round boundaries to end gracefully without cancellation.
-        self.stop_requested = False
-        self.stop_mode: str | None = None
+        self.early_stop = False
         self._buf = StringIO()
         self._lock = asyncio.Lock()
         self._version = 0
@@ -47,8 +43,10 @@ class StreamChannel:
         self.task: asyncio.Task[None] | None = None
         # Active turn to cancel while leaving queued prompts for their own turn.
         self.turn_task: asyncio.Task[None] | None = None
-        # This turn's suspend stream, used to arm graceful stops on the correct run.
-        self.stream: SuspendObjectStream[Any] | None = None
+        # An early stop is latched until run_turn has persisted the user prompt.
+        self.interruptible = False
+        self.mcp_skip: asyncio.Event | None = None
+        self.interaction: InteractionInbox | None = None
         # `InjectSpec` of the workflow this turn runs.
         self.inject: InjectSpec | None = None
         # Summary of the last finished turn, republished as `done` by the driver.
@@ -57,9 +55,27 @@ class StreamChannel:
         self.successor: StreamChannel | None = None
 
     @property
+    def stop_requested(self) -> bool:
+        return self.early_stop or bool(self.interaction and self.interaction.stop_requested)
+
+    @property
+    def stop_mode(self) -> StopMode | None:
+        if self.early_stop:
+            return StopMode.IMMEDIATE
+        return self.interaction.stop_mode if self.interaction else None
+
+    @property
     def finished(self) -> bool:
         """Whether this channel can no longer accept a stop."""
-        return self.done or self.cancelled
+        return self.done or self.cancelled or self.successor is not None
+
+    @property
+    def turn_finished(self) -> bool:
+        return (
+            self.finished
+            or self.turn_summary is not None
+            or (self.turn_task is not None and self.turn_task.done())
+        )
 
     def cancel(self) -> None:
         """Ask the run to stop. Safe to call repeatedly or after completion."""
@@ -70,15 +86,12 @@ class StreamChannel:
     def cancel_turn(self) -> None:
         """Stop the turn that is running right now, keeping the chain alive.
 
-        Falls back to the chain task while no turn has started yet, so a stop
-        that arrives during setup is not silently ignored.
+        Never cancel the chain: a late stop on a previous turn must not kill a
+        successor, and a stop during setup is observed via stop_requested.
         """
         turn = self.turn_task
-        if turn is not None and not turn.done():
+        if self.interruptible and turn is not None and not turn.done():
             turn.cancel()
-            return
-        if self.task is not None and not self.task.done():
-            self.task.cancel()
 
     def notify(self) -> None:
         """Wake a forwarder without appending an event.
@@ -96,10 +109,10 @@ class StreamChannel:
         line = json.dumps(payload, ensure_ascii=False) + "\n"
         async with self._lock:
             self._buf.write(line)
-            if payload.get("type") in _TERMINAL:
+            if payload.get("type") == "done":
                 self.done = True
-                if payload.get("type") == "error":
-                    self.error = str(payload.get("message", ""))
+            elif payload.get("type") == "error":
+                self.error = str(payload.get("message", ""))
             self._version += 1
             self._changed.set()
 

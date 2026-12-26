@@ -1,35 +1,7 @@
-"""Prompt injection: end the current turn early and queue the next message.
+"""Bridge Core turn interaction to AmritaGO's session-level FIFO.
 
-Two ways to end a turn, and the difference is *where* it ends.
-
-`graceful`
-    Suspend the interpreter at a suspend point the workflow declared, so the
-    run stops between two model rounds instead of inside one. The producer is
-    parked — `SuspendObjectStream.wait_to_suspend` blocks until the
-    interpreter actually reaches the point — so "the turn has stopped" is a
-    fact rather than a guess, and nothing is thrown away: the workflow still
-    runs its normal wind-down and commits the context.
-
-    A tool call in flight keeps the interpreter inside the round, so the point
-    is never reached. Rather than give up and kill the turn, the running calls
-    of *this session* are cancelled: the round then finishes on its own and the
-    loop parks normally, which is what keeps the context intact.
-
-`immediate`
-    Cancel the turn task. Works for every workflow, including the ones that
-    declare no suspend point, at the price of cutting whatever was in flight.
-
-Which one runs is decided by the workflow. A declared suspend point is
-preferred and `immediate` is the fallback, so a workflow with no safe point
-cannot pretend to have one: the capability is part of the workflow spec, and
-the registry refuses to install a spec that names a point its graph does not
-have.
-
-Only one prompt may be pending per session. A queue was considered and
-rejected: with more than one entry, "which bubble is this?" and "which one did
-revoke remove?" stop having a single answer, while the user thinks of exactly
-one "next message". Offering while occupied therefore *replaces*, and the
-replaced handle comes back so the caller can restore the text it held.
+Core's single pending input is consumed inside the active turn. Here each
+queued prompt starts a new turn with its own model, permissions and history.
 """
 
 from __future__ import annotations
@@ -37,40 +9,25 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
+from collections import deque
 from collections.abc import Mapping
-from contextlib import suppress
 from dataclasses import dataclass
-from enum import Enum
 from types import MappingProxyType
 from typing import Any, Protocol, runtime_checkable
 
-from amrita_sense.logging import logger
-from amrita_sense.streaming import SuspendObjectStream
+from amrita_core.interaction import (
+    DEFAULT_GRACEFUL_TIMEOUT,
+    InteractionSpec,
+    RevokeStatus,
+    StopMode,
+    StopResult,
+)
 
 from app.runtime.audit import BROKER
 from app.runtime.limit_gate import LIMITS
 from app.runtime.stream_hub import StreamChannel
+from app.runtime.subagents import MANAGER as SUBAGENTS
 from app.runtime.tool_gate import TOOLS
-
-# Escalate a graceful stop to immediate after this wait if no suspend point is reached.
-DEFAULT_GRACEFUL_TIMEOUT = 10.0
-
-# Handed to the model when a call is cut short; `tool_gate` already prefixes "已取消".
-GRACEFUL_TOOL_NOTICE = (
-    "用户要求本轮在下一个安全点结束，正在执行的工具调用被中断。"
-    "请基于已有信息继续，不要重复这项工作。"
-)
-
-
-class StopMode(str, Enum):
-    """How a turn should end.
-
-    `str`-valued (rather than 3.11's `StrEnum`) because the backend still
-    runs on 3.10; use `.value` when it has to leave Python.
-    """
-
-    IMMEDIATE = "immediate"
-    GRACEFUL = "graceful"
 
 
 @dataclass(frozen=True)
@@ -94,6 +51,9 @@ class InjectSpec:
     def graceful(self) -> bool:
         return bool(self.graceful_tags)
 
+    def core_spec(self) -> InteractionSpec:
+        return InteractionSpec(points=self.graceful_tags, boundary=self.boundary)
+
     def to_public(self) -> dict[str, Any]:
         return {
             "immediate": True,
@@ -110,6 +70,8 @@ class QueuedPrompt:
     content: str
     attachments: tuple[dict[str, Any], ...] = ()
     source: str = "user"
+    model: str | None = None
+    access: str | None = None
 
 
 @dataclass(frozen=True)
@@ -121,6 +83,8 @@ class PromptHandle:
     content: str
     attachments: tuple[dict[str, Any], ...]
     created_at: float
+    model: str | None = None
+    access: str | None = None
 
     def to_public(self) -> dict[str, Any]:
         return {
@@ -128,23 +92,15 @@ class PromptHandle:
             "content": self.content,
             "attachments": list(self.attachments),
             "created_at": self.created_at,
+            "model": self.model,
+            "access": self.access,
         }
-
-
-class RevokeStatus(str, Enum):
-    """Outcome of :meth:`PromptInjectAPI.revoke`."""
-
-    REVOKED = "revoked"
-    # The handle was never queued, or was already revoked.
-    NOT_FOUND = "not_found"
-    # The next turn already took it; only `message_edit` can change it now.
-    TOO_LATE = "too_late"
 
 
 @dataclass(frozen=True)
 class OfferResult:
     handle: PromptHandle
-    # The prompt this one displaced, if the slot was occupied.
+    # Kept for old clients. Enqueuing no longer displaces another message.
     replaced: PromptHandle | None = None
 
     def to_public(self) -> dict[str, Any]:
@@ -154,46 +110,49 @@ class OfferResult:
         }
 
 
-@dataclass(frozen=True)
-class StopResult:
-    accepted: bool
-    mode: StopMode
-    # True only when the interpreter was confirmed to be parked at a point.
-    parked: bool = False
-    reason: str = ""
-    latency: float = 0.0
-
-    def to_public(self) -> dict[str, Any]:
-        return {
-            "accepted": self.accepted,
-            "mode": self.mode.value,
-            "parked": self.parked,
-            "reason": self.reason,
-            "latency": round(self.latency, 3),
-        }
-
-
 class PromptSlot:
-    """The single pending prompt of one session."""
+    """One session's FIFO. Mutations never yield inside the critical section."""
 
     def __init__(self) -> None:
-        self._handle: PromptHandle | None = None
-        # Remember the last taken handle so revoke can distinguish too-late from not-found.
-        self._taken: PromptHandle | None = None
+        self._queue: deque[PromptHandle] = deque()
+        # Keep ids only, not the attachments from completed turns.
+        self._taken: deque[str] = deque(maxlen=128)
+        self.revision = 0
+        self.editing = False
         self._lock = asyncio.Lock()
 
-    async def offer(self, session_id: str, prompt: QueuedPrompt) -> OfferResult:
+    def snapshot(self) -> dict[str, Any]:
+        return {"revision": self.revision, "queue": [h.to_public() for h in self._queue]}
+
+    async def offer(
+        self, session_id: str, prompt: QueuedPrompt, *, priority: bool = False
+    ) -> OfferResult:
         handle = PromptHandle(
             id=uuid.uuid4().hex,
             session_id=session_id,
             content=prompt.content,
             attachments=prompt.attachments,
             created_at=time.time(),
+            model=prompt.model,
+            access=prompt.access,
         )
         async with self._lock:
-            replaced = self._handle
-            self._handle = handle
-        return OfferResult(handle=handle, replaced=replaced)
+            if priority:
+                self._queue.appendleft(handle)
+            else:
+                self._queue.append(handle)
+            self.revision += 1
+        return OfferResult(handle=handle)
+
+    async def promote(self, handle_id: str) -> bool:
+        async with self._lock:
+            for handle in self._queue:
+                if handle.id == handle_id:
+                    self._queue.remove(handle)
+                    self._queue.appendleft(handle)
+                    self.revision += 1
+                    return True
+            return False
 
     async def take(self) -> PromptHandle | None:
         """Atomically remove and return the pending prompt.
@@ -203,29 +162,35 @@ class PromptSlot:
         turn and a started turn can never be revoked.
         """
         async with self._lock:
-            handle = self._handle
-            if handle is None:
+            if not self._queue:
                 return None
-            self._handle = None
-            self._taken = handle
+            handle = self._queue.popleft()
+            self._taken.append(handle.id)
+            self.revision += 1
             return handle
 
     async def revoke(self, handle_id: str) -> RevokeStatus:
         async with self._lock:
-            if self._handle is not None and self._handle.id == handle_id:
-                self._handle = None
-                return RevokeStatus.REVOKED
-            if self._taken is not None and self._taken.id == handle_id:
+            for handle in self._queue:
+                if handle.id == handle_id:
+                    self._queue.remove(handle)
+                    self.revision += 1
+                    return RevokeStatus.REVOKED
+            if handle_id in self._taken:
                 return RevokeStatus.TOO_LATE
         return RevokeStatus.NOT_FOUND
 
     async def peek(self) -> PromptHandle | None:
         async with self._lock:
-            return self._handle
+            return self._queue[0] if self._queue else None
 
     async def clear(self) -> PromptHandle | None:
         async with self._lock:
-            handle, self._handle = self._handle, None
+            if not self._queue:
+                return None
+            handle = self._queue[0]
+            self._queue.clear()
+            self.revision += 1
             return handle
 
 
@@ -275,18 +240,9 @@ class TurnInjector:
     signal can only ever reach the turn it was armed on.
     """
 
-    def __init__(
-        self,
-        channel: StreamChannel,
-        *,
-        timeout: float = DEFAULT_GRACEFUL_TIMEOUT,
-    ) -> None:
+    def __init__(self, channel: StreamChannel) -> None:
         self._channel = channel
         self._session_id = channel.session_id
-        self._timeout = timeout
-        self._lock = asyncio.Lock()
-        # Graceful-stop waiter, cancelled by an immediate stop.
-        self._waiter: asyncio.Task[None] | None = None
 
     def capabilities(self) -> InjectSpec:
         return self._channel.inject or InjectSpec()
@@ -306,120 +262,37 @@ class TurnInjector:
         The order matters: a stop that succeeded while the offer failed would
         end the turn and hand the user nothing, with no handle to revoke.
         """
-        await self.offer(prompt)
+        await SLOTS.slot(self._session_id).offer(self._session_id, prompt, priority=True)
         return await self.stop(mode)
 
     async def stop(self, mode: StopMode) -> StopResult:
         channel = self._channel
-        if channel.finished:
-            return StopResult(accepted=False, mode=mode, reason="no_active_run")
-        if mode is StopMode.IMMEDIATE:
-            # Handle immediate stops outside the lock so they can override a waiting graceful stop.
-            return await self._immediate(reason="user_requested")
-        async with self._lock:
-            if channel.finished:
-                return StopResult(accepted=False, mode=mode, reason="no_active_run")
-            if not self.capabilities().graceful:
-                return await self._immediate(reason="no_graceful_point")
-            return await self._graceful()
-
-    # Internals
-
-    async def _immediate(self, *, reason: str = "") -> StopResult:
-        channel = self._channel
-        channel.stop_mode = StopMode.IMMEDIATE
-        channel.stop_requested = True
-        self._release_parked()
-        waiter = self._waiter
-        if waiter is not None and not waiter.done():
-            # Cancel the waiter because no suspend point will release it now.
-            waiter.cancel()
-        stream = channel.stream
-        if stream is not None:
-            stream.resume()
-        channel.cancel_turn()
-        return StopResult(accepted=True, mode=StopMode.IMMEDIATE, reason=reason)
-
-    def _release_parked(self) -> None:
-        """Answer everything this session is waiting on.
-
-        Scoped to the session: a stop in one conversation must not deny a
-        confirmation or cancel a tool call in another.
-        """
-        BROKER.reject_session(self._session_id, "用户中止了本轮，确认请求已取消。")
-        LIMITS.reject_session(self._session_id)
-        TOOLS.cancel_session(self._session_id, "用户中止了本轮")
-
-    async def _graceful(self) -> StopResult:
-        channel = self._channel
-        stream = channel.stream
-        tags = self.capabilities().graceful_tags
-        if stream is None or not tags:
-            return await self._immediate(reason="no_graceful_point")
-        if channel.stop_mode is not None:
-            return StopResult(accepted=False, mode=StopMode.GRACEFUL, reason="already_stopping")
-
-        channel.stop_mode = StopMode.GRACEFUL
-        started = time.time()
-        parked = await self._await_park(self._arm(stream, tags), stream)
-        if not parked and not channel.finished:
-            waiter = self._arm(stream, tags)
-            cancelled = TOOLS.cancel_session(self._session_id, GRACEFUL_TOOL_NOTICE)
-            if cancelled:
-                logger.info(
-                    f"Graceful stop cancelled {cancelled} running tool call(s) to reach a boundary"
-                )
-                parked = await self._await_park(waiter, stream)
-            else:
-                await self._release(waiter, stream)
-
-        latency = time.time() - started
-        if channel.stop_mode is StopMode.IMMEDIATE:
-            # A concurrent immediate request won the race and already did it.
-            return StopResult(
-                accepted=True, mode=StopMode.IMMEDIATE, reason="superseded", latency=latency
-            )
-        if parked:
-            return StopResult(accepted=True, mode=StopMode.GRACEFUL, parked=True, latency=latency)
-        if channel.finished:
-            return StopResult(
-                accepted=True, mode=StopMode.GRACEFUL, reason="turn_finished", latency=latency
-            )
-        return await self._immediate(reason="graceful_timeout")
-
-    def _arm(self, stream: SuspendObjectStream[Any], tags: tuple[str, ...]) -> asyncio.Task[None]:
-        """Ask the producer to stop at one of `tags` and keep the wait reachable."""
-        waiter = asyncio.create_task(stream.wait_to_suspend(*tags, timeout=self._timeout))
-        self._waiter = waiter
-        return waiter
-
-    async def _await_park(
-        self, waiter: asyncio.Task[None], stream: SuspendObjectStream[Any]
-    ) -> bool:
-        """Whether the armed suspension was reached; always releases the stream."""
-        try:
-            await asyncio.wait({waiter})
-            error = None if waiter.cancelled() else waiter.exception()
-            if error is None and not waiter.cancelled():
-                # Set before resuming: single_execute reads this as soon as execution continues.
-                self._channel.stop_requested = True
-                return True
-            logger.info(
-                f"Graceful stop did not park ({type(error).__name__ if error else 'cancelled'});"
-                " escalating"
-            )
-            return False
-        finally:
-            await self._release(waiter, stream)
-
-    async def _release(self, waiter: asyncio.Task[None], stream: SuspendObjectStream[Any]) -> None:
-        self._waiter = None
-        if not waiter.done():
-            waiter.cancel()
-            with suppress(asyncio.CancelledError, Exception):
-                await asyncio.wait({waiter})
-        # Always resume; a timed-out wait may leave the producer parked.
-        stream.resume()
+        if channel.turn_finished:
+            return StopResult(False, mode, reason="no_active_run")
+        inbox = channel.interaction
+        if inbox is None or inbox.finished:
+            # Before ChatObject.begin(), slash commands and post-model work
+            # belong to the application, not the Core interpreter.
+            if channel.stop_requested:
+                return StopResult(False, mode, reason="already_stopping")
+            channel.early_stop = True
+            result = StopResult(True, StopMode.IMMEDIATE, reason="no_active_interpreter")
+        else:
+            result = await inbox.request_stop(mode)
+        if (
+            result.accepted
+            and not channel.turn_finished
+            and result.reason not in {"turn_finished", "superseded"}
+        ):
+            if result.mode is StopMode.IMMEDIATE:
+                # Core stops the producer. Release the GUI consumer too, even
+                # if the producer was cancelled before it could publish EOF.
+                channel.cancel_turn()
+                BROKER.reject_session(self._session_id, "用户中止了本轮，确认请求已取消。")
+                LIMITS.reject_session(self._session_id)
+                TOOLS.cancel_session(self._session_id, "用户中止了本轮")
+            await SUBAGENTS.cancel_running(self._session_id)
+        return result
 
 
 __all__ = [

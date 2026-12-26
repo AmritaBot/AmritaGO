@@ -21,6 +21,7 @@ from amrita_sense.logging import logger
 
 from app.core.providers import resolve_preset
 from app.runtime import events
+from app.runtime.attachments import build_user_content
 from app.runtime.audit import BROKER
 from app.runtime.limit_gate import LIMITS
 from app.runtime.prompt_inject import SLOTS, StopMode, TurnInjector
@@ -33,6 +34,7 @@ from app.runtime.sessions import (
     write_history,
 )
 from app.runtime.stream_hub import HUB
+from app.runtime.subagents import MANAGER as SUBAGENTS
 from app.runtime.tool_gate import TOOLS
 
 
@@ -169,6 +171,10 @@ async def rewrite_last_prompt(
     content: str,
     *,
     expected: str | None = None,
+    expected_id: str | None = None,
+    agent: str | None = None,
+    workspace: str | None = None,
+    has_attachments: bool = False,
     model: str | None = None,
 ) -> EditOutcome:
     """Roll the session back to before its last prompt.
@@ -179,17 +185,24 @@ async def rewrite_last_prompt(
     message.
     """
     text = content.strip()
-    if not text:
+    if not text and not has_attachments:
         raise MessageEditError("修改后的内容不能为空")
     meta = await get_meta(session_id)
     if meta is None:
         raise MessageEditError("会话不存在", status=404)
+    if meta.archived:
+        raise MessageEditError("会话已归档，请先取消归档")
 
     # Re-point the session before the turn so the resent prompt and the chip agree.
     if model is not None:
         if await resolve_preset(model) is None:
             raise MessageEditError("这个模型不可用，请重新选择", status=400)
-        meta.model = model
+    # Refuse a stale tab before it can cancel somebody else's newer run.
+    if expected_id is not None:
+        before = await load_history(session_id)
+        latest = next((item for item in reversed(before) if item.role == "user"), None)
+        if latest is None or latest.id != expected_id:
+            raise MessageEditError("会话已经变了，请刷新后再改")
 
     dropped = await _end_running(session_id)
 
@@ -202,6 +215,8 @@ async def rewrite_last_prompt(
     if index is None:
         raise MessageEditError("这个会话还没有用户消息")
     target = entries[index]
+    if expected_id is not None and target.id != expected_id:
+        raise MessageEditError("会话已经变了，请刷新后再改")
     # Reject stale clients before editing so the version mismatch is explicit.
     if expected is not None and expected.strip() != target.content.strip():
         raise MessageEditError("会话已经变了，请刷新后再改")
@@ -209,9 +224,12 @@ async def rewrite_last_prompt(
     keep = entries[:index]
 
     memory = await load_context(session_id)
-    cut = _anchor_index(memory.messages, target.context_start, target.content)
+    anchor = target.content
+    if any(a.get("kind") in ("file", "session") for a in target.attachments):
+        anchor = _content_text(build_user_content(target.content, target.attachments))
+    cut = _anchor_index(memory.messages, target.context_start, anchor)
     if cut is None:
-        cut = _trim_index(memory.messages, target.content)
+        cut = _trim_index(memory.messages, anchor)
     removed_messages = 0
     if cut is None:
         # Folded or cleared context: keep the rollback for retyping, but do not guess the index.
@@ -220,8 +238,19 @@ async def rewrite_last_prompt(
         removed_messages = len(memory.messages) - cut
         memory.messages = memory.messages[:cut]
 
+    # A stopped run may have committed usage and title changes while we waited.
+    meta = await get_meta(session_id)
+    if meta is None or meta.archived:
+        raise MessageEditError("会话已归档或不存在")
+    if model is not None:
+        meta.model = model
+    if workspace is not None:
+        meta.workspace = workspace
+    if agent is not None:
+        meta.agent = agent
     await save_context(session_id, memory)
     await write_history(session_id, keep)
+    await SUBAGENTS.close_session(session_id)
     meta.message_count = sum(1 for entry in keep if entry.role == "user")
     await save_meta(meta)
 

@@ -50,6 +50,8 @@ class _ToolEventMetadata(MessageMetadataPayloadSystem, total=False):
     is_done: bool
     arguments: str
     result: str
+    duration_ms: int
+    outcome: str
 
 
 # Fallback when `settings.json` cannot be read; matches the field default.
@@ -143,8 +145,6 @@ class LimitAwareStrategy(ReActAgentStrategy):
     _asked_at: int = -1
     # A grant is outstanding, so the guards must keep looping.
     _granted: bool = False
-    # The stop notice has already been recorded, so it is emitted once.
-    _stopped: bool = False
 
     @property
     def budget_exhausted(self) -> bool:
@@ -190,43 +190,17 @@ class LimitAwareStrategy(ReActAgentStrategy):
         # `graceful`: AmritaCore's own wind-down.
         await super().on_limited()
 
-    async def single_execute(self) -> bool:
-        """One strategy round, cut short when the user asked to stop.
+    def cancel_in_flight(self, reason: str) -> int:
+        # Route Core's stop through the tool gate so cancelled calls retain
+        # their result and trace. Fall back for calls outside the gate.
+        return TOOLS.cancel_session(self._session_id(), reason) or super().cancel_in_flight(reason)
 
-        A graceful stop parks the interpreter at a declared suspend point and
-        then sets `stop_requested`. This is the first thing that runs after
-        the interpreter is released, so returning `False` here is what turns
-        "parked" into "ended": the legacy loop leaves its `WHILE` and the step
-        loop marks the step finished, and both reach `AGENT_POST_PROCESS` —
-        which is what commits the context.
-
-        `_suggested_stop` is set as well because the step loop's conditions
-        read it, not this method's return value.
-        """
-        channel = self._channel()
-        if channel is not None and channel.stop_requested:
-            await self._finish_on_stop()
-            return False
-        return await super().single_execute()
-
-    async def _finish_on_stop(self) -> None:
-        """End the turn where it stands, keeping what the model produced.
-
-        The stored response is **empty** on purpose. It exists only to stop
-        `LLM_COMPLETION` from asking the model one more time; it is not
-        something the model said. Writing a "已停止" sentence here would put a
-        fake assistant reply between the user's two messages, and the next turn
-        would read it as its own previous answer — which is exactly what makes a
-        stop look like the agent answered something it never did.
-
-        Same mechanism as :meth:`_abort`: storing a final response is what skips
-        the last request, so a stop costs no extra tokens.
-        """
-        if self._stopped:
-            return
-        self._stopped = True
-        self._suggested_stop = True
-        self._store_final_response(UniResponse(role="assistant", content="", tool_calls=None))
+    async def on_post_process(self) -> None:
+        # Core owns loop termination. Skip the optional extra completion on
+        # a user stop, without writing a synthetic assistant message.
+        if self.inbox and self.inbox.stop_requested and self.ctx.final_response is None:
+            self._store_final_response(UniResponse(role="assistant", content="", tool_calls=None))
+        await super().on_post_process()
 
     async def call_tool(self, tool_call: ToolCall) -> Any:
         # The full tool result (text or content blocks) goes to the model; the clip is recorded.
@@ -267,7 +241,8 @@ class LimitAwareStrategy(ReActAgentStrategy):
         # What the transcript should show as this call's result, if anything.
         result: str | None = None
         loop = asyncio.get_running_loop()
-        deadline = None if timeout <= 0 else loop.time() + timeout
+        started = loop.time()
+        deadline = None if timeout <= 0 else started + timeout
         try:
             while True:
                 remaining = None if deadline is None else max(0.0, deadline - loop.time())
@@ -308,7 +283,13 @@ class LimitAwareStrategy(ReActAgentStrategy):
                 task.cancel()
             with suppress(asyncio.CancelledError, Exception):
                 if result is not None:
-                    await self._record_call(tool_call, arguments=arguments, result=result)
+                    await self._record_call(
+                        tool_call,
+                        arguments=arguments,
+                        result=result,
+                        outcome=outcome,
+                        duration_ms=round((loop.time() - started) * 1000),
+                    )
                 await self._publish(
                     {"type": "tool_finished", "tool_id": tool_call.id, "outcome": outcome}
                 )
@@ -342,6 +323,8 @@ class LimitAwareStrategy(ReActAgentStrategy):
         *,
         arguments: str,
         result: Any = None,
+        outcome: str = "done",
+        duration_ms: int = 0,
     ) -> None:
         """Write the call's payload into the transcript.
 
@@ -364,6 +347,8 @@ class LimitAwareStrategy(ReActAgentStrategy):
         }
         if result is not None:
             metadata["result"] = result
+            metadata["outcome"] = outcome
+            metadata["duration_ms"] = duration_ms
         content = (
             f"Called tool {tool_call.function.name}\n"
             if result is not None

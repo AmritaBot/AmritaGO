@@ -31,6 +31,8 @@ app = FastAPI()
 CHUNK_DELAY = float(os.environ.get("MOCK_CHUNK_DELAY", "0.01"))
 # Optional narration emitted before a tool call, so multi-round text can be tested.
 NARRATION = os.environ.get("MOCK_NARRATION", "")
+# Answer with silence: no text, no tool call. Exercises the empty-response guard.
+EMPTY = os.environ.get("MOCK_EMPTY", "") not in {"", "0", "false", "False"}
 
 REPLY = (
     "这是来自本地 mock 模型的流式回答。\n\n"
@@ -108,6 +110,17 @@ async def completions(request: Request) -> Response:
     stream = bool(body.get("stream"))
     delay = float(request.headers.get("x-mock-delay", CHUNK_DELAY))
     target = _pick_tool(body) if not _already_used_tool(body) else None
+
+    if EMPTY:
+        # A model that answers with nothing: the runtime has to notice.
+        if not stream:
+            return JSONResponse(_completion({"role": "assistant", "content": ""}, "stop"))
+        empty = _chunk("", "stop")
+        empty["usage"] = _usage()
+        return Response(
+            f"data: {json.dumps(empty, ensure_ascii=False)}\n\ndata: [DONE]\n\n",
+            media_type="text/event-stream",
+        )
 
     # Non-streaming callers (the ReAct tool-selection round) need a JSON body.
     if not stream:

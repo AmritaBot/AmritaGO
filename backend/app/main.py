@@ -40,8 +40,9 @@ from app.agents import (
 from app.agents import (
     resolve as resolve_agent,
 )
-from app.capabilities import catalog_for
+from app.capabilities import catalog_for, tool_disabled
 from app.capabilities.mcp_runtime import RUNTIME as MCP
+from app.capabilities.permissions import ACCESS_MODES, AccessMode, narrow
 from app.capabilities.skills import discover_skills
 from app.core.config import PATHS
 from app.core.core_config import (
@@ -74,24 +75,28 @@ from app.core.settings import (
     preset_public,
     save_settings,
 )
+from app.core.workspaces import resolve_workspace
 from app.plugins import PLUGINS, PROTECTED_PLUGINS, load_external_plugins, sync_plugin_states
 from app.plugins.builtin import install_builtin_plugins
 from app.plugins.config import CONFIGS, PluginConfigError, describe_plugin
+from app.plugins.shell import terminal_for
 from app.plugins.todos import clear as clear_todos
 from app.plugins.todos import load_sync as load_todos
 from app.runtime.agent_runtime import run_turn
 from app.runtime.attachments import AttachmentError, save_image, save_text
 from app.runtime.audit import BROKER
+from app.runtime.changes import read_changes
 from app.runtime.commands import COMMANDS, CommandError, fold_session
 from app.runtime.limit_gate import LIMITS
 from app.runtime.message_edit import MessageEditError, rewrite_last_prompt
 from app.runtime.prompt_inject import (
     SLOTS,
-    PromptInjectAPI,
+    PromptHandle,
     QueuedPrompt,
     StopMode,
     TurnInjector,
 )
+from app.runtime.references import search_mentions
 from app.runtime.sessions import (
     archive_session,
     branch_session,
@@ -108,9 +113,11 @@ from app.runtime.sessions import (
     set_session_config,
 )
 from app.runtime.stream_hub import HUB, NOTIFY, StreamChannel
+from app.runtime.subagents import MANAGER as SUBAGENTS
+from app.runtime.terminal_commands import terminal_commands
 from app.runtime.tool_gate import TOOLS
 from app.runtime.workflows import WORKFLOWS
-from app.tools.shell import SHELLS, available_shells
+from app.tools.shell import SHELLS, ShellKind, ShellUnavailable, available_shells
 
 # Route uvicorn's `logging` records into loguru before anything logs.
 setup_logging()
@@ -241,6 +248,8 @@ class MCPServerPayload(BaseModel):
     name: str
     transport: str
     enabled: bool = True
+    scope: Literal["global", "workspace"] = "global"
+    workspace: str | None = None
 
 
 class AgentRawPayload(BaseModel):
@@ -297,9 +306,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     await minimal_init()
     # Install the persisted AmritaCore config over the library defaults.
     await apply_on_startup()
-    await MCP.load()
-    if await MCP.connect_enabled():
-        logger.info(f"Connected MCP servers: {MCP.connected_names()}")
+    try:
+        await MCP.load()
+        MCP.start_enabled()
+    except Exception as exc:
+        logger.warning(f"MCP initialization failed ({type(exc).__name__}); continuing startup")
 
     await migrate_legacy_presets()
 
@@ -323,6 +334,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     try:
         yield
     finally:
+        await SUBAGENTS.shutdown()
         await SHELLS.shutdown()
         await PLUGINS.deactivate()
         await MCP.shutdown()
@@ -715,6 +727,8 @@ async def get_agents(workspace: str | None = None) -> dict[str, Any]:
     resolved = _workspace_path(workspace)
     presets = await discover_agents(resolved)
     settings = await load_settings()
+    if resolved:
+        settings = settings.model_copy(update={"active_workspace": str(resolved)})
     catalog = await catalog_for(settings, resolve_agent(settings.active_agent, resolved))
     # Plugin tools plus declared MCP tools: preset rules are checked against both.
     pool = [item["name"] for item in catalog.tool_catalog()]
@@ -740,6 +754,8 @@ async def get_agent(name: str, workspace: str | None = None) -> dict[str, Any]:
     if preset is None:
         raise HTTPException(status_code=404, detail="agent preset not found")
     settings = await load_settings()
+    if workspace:
+        settings = settings.model_copy(update={"active_workspace": workspace})
     catalog = await catalog_for(settings, preset)
     return {
         **to_public(preset),
@@ -1016,6 +1032,8 @@ async def get_capabilities(
 ) -> dict[str, Any]:
     settings = await load_settings()
     resolved = resolve_agent(agent or settings.active_agent, _workspace_path(workspace))
+    if workspace:
+        settings = settings.model_copy(update={"active_workspace": workspace})
     catalog = await catalog_for(settings, resolved, requested_access=access)
     return {
         "agent": resolved.name,
@@ -1037,6 +1055,8 @@ async def get_tools(
     """
     settings = await load_settings()
     resolved = resolve_agent(agent or settings.active_agent, _workspace_path(workspace))
+    if workspace:
+        settings = settings.model_copy(update={"active_workspace": workspace})
     catalog = await catalog_for(settings, resolved, requested_access=access)
     return catalog.tool_tree()
 
@@ -1105,20 +1125,45 @@ async def prune_core_config() -> dict[str, Any]:
 
 
 @app.get(f"{API}/mcp")
-async def get_mcp() -> dict[str, Any]:
-    return {"servers": [server.model_dump() for server in MCP.list_servers()]}
+async def get_mcp(workspace: str | None = None) -> dict[str, Any]:
+    root = str(_workspace_path(workspace)) if workspace else None
+    return {"servers": [server.model_dump() for server in MCP.list_servers(root)]}
+
+
+async def _save_mcp(payload: MCPServerPayload, previous: str | None = None) -> dict[str, Any]:
+    from app.capabilities.mcp_runtime import MCPServer
+    from app.core.workspaces import tool_workspace
+
+    if not payload.name.strip() or not payload.transport.strip():
+        raise HTTPException(400, "名称和连接地址不能为空")
+    workspace = None
+    if payload.scope == "workspace":
+        if not payload.workspace:
+            raise HTTPException(400, "请选择工作区")
+        try:
+            workspace = str(tool_workspace(payload.workspace))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+    server = MCPServer(name=payload.name.strip(), transport=payload.transport.strip(),
+                       enabled=payload.enabled, scope=payload.scope, workspace=workspace)
+    try:
+        await MCP.upsert(server, replace=previous)
+    except KeyError as exc:
+        raise HTTPException(404, "server not found") from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    MCP.start(server.id)
+    return server.model_dump()
 
 
 @app.post(f"{API}/mcp")
 async def upsert_mcp(payload: MCPServerPayload) -> dict[str, Any]:
-    from app.capabilities.mcp_runtime import MCPServer
+    return await _save_mcp(payload)
 
-    server = MCPServer(name=payload.name, transport=payload.transport, enabled=payload.enabled)
-    await MCP.upsert(server)
-    if payload.enabled:
-        await MCP.connect(payload.name)
-    current = MCP.get(payload.name)
-    return (current or server).model_dump()
+
+@app.put(f"{API}/mcp/{{name}}")
+async def edit_mcp(name: str, payload: MCPServerPayload) -> dict[str, Any]:
+    return await _save_mcp(payload, name)
 
 
 @app.delete(f"{API}/mcp/{{name}}")
@@ -1138,8 +1183,7 @@ async def toggle_mcp(name: str, enabled: bool = True) -> dict[str, Any]:
 
 @app.post(f"{API}/mcp/{{name}}/reconnect")
 async def reconnect_mcp(name: str) -> dict[str, Any]:
-    await MCP.disconnect(name)
-    server = await MCP.connect(name)
+    server = MCP.start(name)
     if server is None:
         raise HTTPException(status_code=404, detail="server not found")
     return server.model_dump()
@@ -1152,7 +1196,16 @@ async def reconnect_mcp(name: str) -> dict[str, Any]:
 async def get_sessions(include_archived: bool = False) -> dict[str, Any]:
     metas = await list_sessions(include_archived=include_archived)
     # Compute running status from active turns; it is not persisted.
-    return {"sessions": [{**meta.model_dump(), "running": HUB.busy(meta.id)} for meta in metas]}
+    return {
+        "sessions": [
+            {
+                **meta.model_dump(),
+                "running": HUB.busy(meta.id),
+                "waiting_approval": BROKER.parked(meta.id) or LIMITS.parked(meta.id),
+            }
+            for meta in metas
+        ]
+    }
 
 
 @app.post(f"{API}/sessions")
@@ -1184,6 +1237,42 @@ async def get_session(session_id: str) -> dict[str, Any]:
 async def remove_session(session_id: str) -> dict[str, Any]:
     if not await delete_session(session_id):
         raise HTTPException(status_code=404, detail="session not found")
+    await _close_session_resources(session_id)
+    return {"ok": True}
+
+
+async def _close_session_resources(session_id: str) -> None:
+    await SUBAGENTS.close_session(session_id)
+    await SHELLS.close_session(session_id)
+
+
+@app.get(f"{API}/sessions/{{session_id}}/mentions")
+async def mentions(
+    session_id: str, q: str = "", kind: Literal["all", "file", "session"] = "all"
+) -> dict[str, Any]:
+    try:
+        return await search_mentions(session_id, q, kind)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.get(f"{API}/sessions/{{session_id}}/changes")
+async def session_changes(session_id: str) -> dict[str, Any]:
+    try:
+        return await read_changes(session_id)
+    except (ValueError, OSError, RuntimeError) as exc:
+        raise HTTPException(404, "会话或工作区不可用") from exc
+
+
+@app.get(f"{API}/sessions/{{session_id}}/subagents")
+async def subagents(session_id: str) -> dict[str, Any]:
+    return {"agents": SUBAGENTS.describe(session_id)}
+
+
+@app.post(f"{API}/sessions/{{session_id}}/subagents/{{agent_id}}/cancel")
+async def cancel_subagent(session_id: str, agent_id: str) -> dict[str, bool]:
+    if not await SUBAGENTS.cancel(session_id, agent_id):
+        raise HTTPException(404, "没有正在运行的子代理")
     return {"ok": True}
 
 
@@ -1211,6 +1300,7 @@ async def set_session_settings(session_id: str, payload: SessionConfigRequest) -
         if resolved is None:
             raise HTTPException(status_code=400, detail="workspace not found")
         workspace = str(resolved)
+    previous = await get_meta(session_id)
     meta = await set_session_config(
         session_id,
         workspace=workspace,
@@ -1219,6 +1309,8 @@ async def set_session_settings(session_id: str, payload: SessionConfigRequest) -
     )
     if meta is None:
         raise HTTPException(status_code=404, detail="session not found")
+    if previous and (meta.workspace, meta.agent) != (previous.workspace, previous.agent):
+        await SUBAGENTS.close_session(session_id)
     if workspace is not None:
         from app.core.workspaces import touch_workspace
 
@@ -1258,6 +1350,7 @@ async def clear_session_endpoint(session_id: str) -> dict[str, Any]:
     if not await clear_session(session_id):
         raise HTTPException(status_code=404, detail="session not found")
     # The plan belongs to the history being cleared.
+    await SUBAGENTS.close_session(session_id)
     clear_todos(session_id)
     return {"ok": True}
 
@@ -1309,6 +1402,10 @@ class MessageEditPayload(BaseModel):
     model: str | None = None
     # What the client believes it is editing; a mismatch means it is stale.
     expected: str | None = None
+    expected_id: str | None = None
+    workspace: str | None = None
+    agent: str | None = None
+    has_attachments: bool = False
 
 
 @app.post(f"{API}/sessions/{{session_id}}/messages/edit")
@@ -1320,15 +1417,31 @@ async def edit_message_endpoint(session_id: str, payload: MessageEditPayload) ->
     context is rolled back to before that prompt and everything after it leaves
     the transcript; the client sends the edited text as a normal turn.
     """
+    workspace = _workspace_path(payload.workspace)
+    if payload.agent and resolve_agent(payload.agent, workspace).name != payload.agent:
+        raise HTTPException(status_code=400, detail="这个工作区没有选中的 Agent，请重新选择")
+    slot = SLOTS.slot(session_id)
+    if slot.editing:
+        raise HTTPException(status_code=409, detail="会话正在编辑，请稍后重试")
+    slot.editing = True
+    revision = slot.revision
     try:
         outcome = await rewrite_last_prompt(
             session_id,
             payload.content,
             expected=payload.expected,
+            expected_id=payload.expected_id,
+            agent=payload.agent,
+            workspace=str(workspace) if workspace else None,
+            has_attachments=payload.has_attachments,
             model=payload.model,
         )
     except MessageEditError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+    finally:
+        slot.editing = False
+        if revision != slot.revision:
+            _notify_queue(session_id)
     return {
         "ok": True,
         "entry_id": outcome.entry_id,
@@ -1347,6 +1460,8 @@ async def archive_session_endpoint(session_id: str, archived: bool = True) -> di
     meta = await archive_session(session_id, archived)
     if meta is None:
         raise HTTPException(status_code=404, detail="session not found")
+    if archived:
+        await _close_session_resources(session_id)
     return meta.model_dump()
 
 
@@ -1369,6 +1484,7 @@ async def archive_sessions_endpoint(payload: SessionIdsPayload) -> dict[str, Any
         if meta is None:
             missing.append(session_id)
         else:
+            await _close_session_resources(session_id)
             updated.append(meta.model_dump())
     return {"sessions": updated, "missing": missing}
 
@@ -1380,6 +1496,7 @@ async def delete_sessions_endpoint(payload: SessionIdsPayload) -> dict[str, Any]
     missing: list[str] = []
     for session_id in payload.ids:
         if await delete_session(session_id):
+            await _close_session_resources(session_id)
             deleted.append(session_id)
         else:
             missing.append(session_id)
@@ -1426,26 +1543,98 @@ async def delete_todos(session_id: str) -> dict[str, Any]:
     return {"ok": True}
 
 
-@app.get(f"{API}/shells")
-async def get_shells() -> dict[str, Any]:
-    """Live terminal sessions.
+class TerminalRequest(BaseModel):
+    shell: Literal["unix", "pwsh"]
+    name: str = Field(default="", max_length=64)
+    access: AccessMode
 
-    A session is logical: the process is per-call, but the directory, the
-    configured executable and the recent commands belong to the session, which
-    is what makes it inspectable (and resettable) from the UI.
-    """
+
+async def _terminal_scope(session_id: str, access: AccessMode) -> tuple[Path, list[ShellKind]]:
+    meta = await get_meta(session_id)
+    if meta is None:
+        raise HTTPException(404, "会话不存在")
+    settings = await load_settings()
+    raw = meta.workspace or settings.active_workspace
+    root = _workspace_path(raw) or resolve_workspace(None)
+    agent = resolve_agent(meta.agent or settings.active_agent, root)
+    if meta.archived or access == "readonly" or narrow(agent.access, access) != access:
+        return root, []
+    enabled = {source.name for source in PLUGINS.snapshot.tool_sources}
+    return root, [
+        kind
+        for kind in available_shells()
+        if kind in enabled
+        and agent.tool_allowed(f"{kind}_run")
+        and not tool_disabled(settings, f"{kind}_run")
+    ]
+
+
+app.include_router(terminal_commands(_terminal_scope), prefix=API)
+
+
+@app.get(f"{API}/sessions/{{session_id}}/shells")
+async def get_shells(session_id: str, access: AccessMode) -> dict[str, Any]:
+    root, available = await _terminal_scope(session_id, access)
     return {
-        "available": available_shells(),
-        "sessions": SHELLS.describe(),
-        "spool": str(PATHS.data / "shell"),
+        "available": available,
+        "sessions": [
+            item.report()
+            for item in SHELLS.sessions(session_id)
+            if item.workspace == root and item.access_mode == access and item.kind in available
+        ],
     }
 
 
-@app.delete(f"{API}/shells/{{session_id}}")
-async def close_shell(session_id: str) -> dict[str, Any]:
-    """Forget a session: its saved working directory and its history."""
-    if not await SHELLS.reset_id(session_id):
-        raise HTTPException(status_code=404, detail="terminal session not found")
+@app.post(f"{API}/sessions/{{session_id}}/shells")
+async def create_shell(session_id: str, payload: TerminalRequest) -> dict[str, Any]:
+    root, available = await _terminal_scope(session_id, payload.access)
+    if payload.shell not in available:
+        raise HTTPException(403, "当前会话、权限或 Agent 不允许使用这个终端")
+    names = {
+        item.name
+        for item in SHELLS.sessions(session_id)
+        if item.workspace == root
+        and item.access_mode == payload.access
+        and item.kind == payload.shell
+    }
+    name = payload.name.strip() or next(
+        f"{payload.shell}-{i}"
+        for i in range(1, len(names) + 2)
+        if f"{payload.shell}-{i}" not in names
+    )
+    if name in names:
+        raise HTTPException(409, "已存在同名终端")
+    try:
+        terminal = await terminal_for(payload.shell, root, session_id, payload.access, name=name)
+        try:
+            await terminal.start()
+        except BaseException:
+            await SHELLS.reset_id(terminal.id, session_id)
+            raise
+    except ShellUnavailable as exc:
+        raise HTTPException(400, str(exc)) from exc
+    if not await SHELLS.select(terminal.id, session_id, payload.access, root):
+        raise HTTPException(409, "终端已关闭")
+    return terminal.report()
+
+
+@app.post(f"{API}/sessions/{{session_id}}/shells/{{terminal_id}}/select")
+async def select_shell(session_id: str, terminal_id: str, access: AccessMode) -> dict[str, bool]:
+    root, available = await _terminal_scope(session_id, access)
+    item = SHELLS.by_id(terminal_id, session_id)
+    if (
+        not item
+        or item.kind not in available
+        or not await SHELLS.select(terminal_id, session_id, access, root)
+    ):
+        raise HTTPException(404, "当前会话和权限下没有这个终端")
+    return {"ok": True}
+
+
+@app.delete(f"{API}/sessions/{{session_id}}/shells/{{terminal_id}}")
+async def close_shell(session_id: str, terminal_id: str) -> dict[str, bool]:
+    if not await SHELLS.reset_id(terminal_id, session_id):
+        raise HTTPException(404, "当前会话没有这个终端")
     return {"ok": True}
 
 
@@ -1455,20 +1644,26 @@ async def close_shell(session_id: str) -> dict[str, Any]:
 def _forwardable(line: str) -> bool:
     """Whether a buffered event is still meaningful to a client that reconnects.
 
-    A `confirm` is a question, and a question whose caller has already moved
-    on is not history — replaying it would pop a dialog that can only answer
-    "已过期". Everything else is history and is forwarded as is. The string
-    check keeps the common case (deltas) from being parsed at all.
+    A `confirm` and a `limit` are questions, and a question whose caller has
+    already moved on is not history — replaying it would pop a dialog that can
+    only answer "已过期". So each is checked against its gate right before it
+    is forwarded, which covers both the replay and the live path. Everything
+    else is history and is forwarded as is. The string checks keep the common
+    case (deltas) from being parsed at all.
     """
-    if '"confirm"' not in line:
+    if '"confirm"' not in line and '"limit"' not in line:
         return True
     try:
         payload = json.loads(line)
     except json.JSONDecodeError:
         return True
-    if payload.get("type") != "confirm":
-        return True
-    return BROKER.is_pending(str(payload.get("request_id") or ""))
+    kind = payload.get("type")
+    request_id = str(payload.get("request_id") or "")
+    if kind == "confirm":
+        return BROKER.is_pending(request_id)
+    if kind == "limit":
+        return LIMITS.is_pending(request_id)
+    return True
 
 
 async def _drain(websocket: WebSocket, channel: StreamChannel, offset: int = 0) -> int:
@@ -1498,6 +1693,10 @@ async def _drain(websocket: WebSocket, channel: StreamChannel, offset: int = 0) 
                 return cursor
         successor = current.successor
         if successor is not None:
+            # A slow socket may have been sending deltas while the turn ended.
+            # Always drain the final turn_end before jumping to the next log.
+            if current.version != version:
+                continue
             current = successor
             cursor = 0
             continue
@@ -1508,6 +1707,26 @@ async def _drain(websocket: WebSocket, channel: StreamChannel, offset: int = 0) 
 
 def _frame(payload: dict[str, Any]) -> str:
     return json.dumps(payload, ensure_ascii=False)
+
+
+def _queue_state(session_id: str) -> str:
+    return _frame({"type": "queue_state", **SLOTS.slot(session_id).snapshot()})
+
+
+_control_tasks: set[asyncio.Task[None]] = set()
+
+
+def _spawn_control(coro: Any) -> None:
+    # An accepted interruption must survive the requesting tab disconnecting.
+    task = asyncio.create_task(coro)
+    _control_tasks.add(task)
+    task.add_done_callback(_control_tasks.discard)
+
+
+def _notify_queue(session_id: str) -> None:
+    # Broadcast independently of the originating socket and the turn driver.
+    # Revisions let viewers ignore an older snapshot arriving after prompt_taken.
+    _spawn_control(NOTIFY.notify(session_id, _queue_state(session_id)))
 
 
 def _stop_mode(payload: dict[str, Any]) -> StopMode:
@@ -1524,7 +1743,7 @@ def _stop_mode(payload: dict[str, Any]) -> StopMode:
         return StopMode.GRACEFUL
 
 
-async def _ack_stop(websocket: WebSocket, injector: PromptInjectAPI, mode: StopMode) -> None:
+async def _ack_stop(websocket: WebSocket, channel: StreamChannel, mode: StopMode) -> None:
     """Stop a turn and report how it went.
 
     The reply is sent on the socket rather than buffered in the channel: it
@@ -1532,12 +1751,14 @@ async def _ack_stop(websocket: WebSocket, injector: PromptInjectAPI, mode: StopM
     only confuse a fresh client.
     """
     try:
-        result = await injector.stop(mode)
+        result = await TurnInjector(channel).stop(mode)
     except Exception as exc:  # pragma: no cover - a stop must never break the socket
         logger.opt(exception=exc).error("Failed to stop a turn")
         return
     with suppress(WebSocketDisconnect, RuntimeError, ConnectionError):
-        await websocket.send_text(_frame({"type": "stop_ack", **result.to_public()}))
+        await websocket.send_text(
+            _frame({"type": "stop_ack", "stream_id": channel.stream_id, **result.to_public()})
+        )
 
 
 async def _forward_until_done(
@@ -1561,6 +1782,8 @@ async def chat_socket(websocket: WebSocket) -> None:
     Client -> server messages:
       `{"type": "send", "session_id": "...", "message": "...", "preset": "..."}`
           start a turn (returns immediately; events arrive on this socket)
+      `{"type": "retry", "entry_id": "...", "access": "readonly"}`
+          replace the latest empty response without resubmitting the prompt
       `{"type": "resume", "session_id": "...", "stream_id": "..."}`
           replay a buffer from the beginning and continue live
       `{"type": "stop", "session_id": "...", "mode": "graceful"|"immediate"}`
@@ -1568,7 +1791,9 @@ async def chat_socket(websocket: WebSocket) -> None:
           and falls back to `immediate` when the workflow has none
       `{"type": "prompt_offer", "session_id": "...", "message": "...",
           "mode": "...", "stop": true}`
-          queue a message for the next turn, replacing any pending one
+          stop:false appends to the FIFO; stop:true interrupts and runs next
+      `{"type": "prompt_promote", "handle_id": "..."}`
+          move a pending message to the front and interrupt the active turn
       `{"type": "prompt_revoke", "session_id": "...", "handle_id": "..."}`
           withdraw a queued message that has not started yet
       `{"type": "tool_cancel", "tool_id": "...", "reason": "..."}`
@@ -1596,13 +1821,6 @@ async def chat_socket(websocket: WebSocket) -> None:
             bound = session_id
 
     forward_tasks: set[asyncio.Task[None]] = set()
-    # Run stops and offers in the background so suspend waits do not block pings.
-    bg_tasks: set[asyncio.Task[None]] = set()
-
-    def spawn_background(coro: Any) -> None:
-        task = asyncio.create_task(coro)
-        bg_tasks.add(task)
-        task.add_done_callback(bg_tasks.discard)
 
     def spawn_forward(channel: StreamChannel, offset: int = 0) -> None:
         # One live forwarder only; a newer send supersedes an older replay.
@@ -1619,7 +1837,12 @@ async def chat_socket(websocket: WebSocket) -> None:
         await bind_session(session_id)
         latest = HUB.latest(session_id)
         if latest is not None and not latest.finished:
+            await websocket.send_text(_queue_state(session_id))
             spawn_forward(latest)
+        elif websocket.query_params.get("sync") == "1":
+            # The stream may have ended while the client was disconnected.
+            await websocket.send_text(_frame({"type": "idle"}))
+            await websocket.send_text(_queue_state(session_id))
 
     try:
         while True:
@@ -1646,42 +1869,107 @@ async def chat_socket(websocket: WebSocket) -> None:
             if kind == "resume":
                 stream_id = payload.get("stream_id")
                 channel = HUB.get(stream_id) if stream_id else HUB.latest(target_session)
-                if channel is not None:
+                if channel is not None and channel.session_id == target_session:
+                    await websocket.send_text(_queue_state(target_session))
                     spawn_forward(channel)
+                continue
+
+            if kind == "mcp_skip":
+                channel = HUB.latest(target_session)
+                if (channel and not channel.turn_finished and channel.mcp_skip is not None
+                        and channel.stream_id == payload.get("stream_id")):
+                    channel.mcp_skip.set()
                 continue
 
             if kind == "stop":
                 channel = HUB.latest(target_session)
                 if channel is None or channel.finished:
                     continue
-                mode = _stop_mode(payload)
-                injector: PromptInjectAPI = TurnInjector(channel)
-                spawn_background(_ack_stop(websocket, injector, mode))
-                continue
-
-            if kind == "prompt_offer":
-                # Queue before stopping so a failed offer cannot leave the user without a message.
-                channel = HUB.latest(target_session)
-                if channel is None or channel.finished:
+                if payload.get("stream_id") and channel.stream_id != payload["stream_id"]:
                     await websocket.send_text(
                         _frame(
                             {
-                                "type": "error",
-                                "message": "这一轮已经结束，直接发送即可",
+                                "type": "stop_ack",
+                                "stream_id": payload["stream_id"],
+                                "accepted": False,
+                                "reason": "turn_finished",
+                                "mode": _stop_mode(payload).value,
                             }
                         )
                     )
                     continue
+                mode = _stop_mode(payload)
+                if payload.get("clear_queue") is True and payload.get("stream_id") == channel.stream_id:
+                    await SLOTS.slot(target_session).clear()
+                    _notify_queue(target_session)
+                _spawn_control(_ack_stop(websocket, channel, mode))
+                continue
+
+            if kind in {"prompt_offer", "prompt_promote"}:
+                promote = kind == "prompt_promote"
+                interrupt = promote or payload.get("stop", True)
+                original_channel = HUB.latest(target_session)
+                handle_id = str(payload.get("handle_id") or "")
                 text = (payload.get("message") or "").strip()
                 files = tuple(payload.get("attachments") or [])
-                if not text and not files:
-                    await websocket.send_text(_frame({"type": "error", "message": "消息为空"}))
+                key = payload.get("model") or None
+                access = payload.get("access")
+                rejected = {"type": "offer_rejected", "handle_id": handle_id or None}
+                if not promote:
+                    if not text and not files:
+                        await websocket.send_text(_frame({**rejected, "message": "消息为空"}))
+                        continue
+                    if access is not None and access not in ACCESS_MODES:
+                        await websocket.send_text(_frame({**rejected, "message": "无效的权限模式"}))
+                        continue
+                    if key and not COMMANDS.match(text):
+                        try:
+                            chosen = await resolve_preset(key) if isinstance(key, str) else None
+                        except ProviderError:
+                            chosen = None
+                        if not chosen or not chosen.api_key:
+                            await websocket.send_text(
+                                _frame({**rejected, "message": "模型不可用，请重新选择"})
+                            )
+                            continue
+                # Re-read the tail after model validation. No socket I/O between
+                # admission and enqueueing, or between promotion and stopping.
+                slot = SLOTS.slot(target_session)
+                channel = HUB.latest(target_session)
+                if (
+                    channel is None
+                    or channel.finished
+                    or slot.editing
+                    or (interrupt and original_channel is not channel)
+                    or (
+                        interrupt
+                        and payload.get("stream_id")
+                        and channel.stream_id != payload["stream_id"]
+                    )
+                ):
+                    await websocket.send_text(
+                        _frame({**rejected, "message": "这一轮已结束或正在编辑，请刷新后重试"})
+                    )
                     continue
-                injector = TurnInjector(channel)
-                offer = await injector.offer(QueuedPrompt(content=text, attachments=files))
-                await websocket.send_text(_frame({"type": "queued", **offer.to_public()}))
-                if payload.get("stop", True):
-                    spawn_background(_ack_stop(websocket, injector, _stop_mode(payload)))
+                offer = None
+                if promote:
+                    if not await slot.promote(handle_id):
+                        await websocket.send_text(
+                            _frame({**rejected, "message": "消息已开始或已撤销"})
+                        )
+                        continue
+                else:
+                    offer = await slot.offer(
+                        target_session,
+                        QueuedPrompt(content=text, attachments=files, model=key, access=access),
+                        priority=bool(interrupt),
+                    )
+                _notify_queue(target_session)
+                if interrupt:
+                    mode = StopMode.IMMEDIATE if promote else _stop_mode(payload)
+                    _spawn_control(_ack_stop(websocket, channel, mode))
+                if offer is not None:
+                    await websocket.send_text(_frame({"type": "queued", **offer.to_public()}))
                 continue
 
             if kind == "prompt_revoke":
@@ -1692,6 +1980,7 @@ async def chat_socket(websocket: WebSocket) -> None:
                     if revoker is not None
                     else "not_found"
                 )
+                _notify_queue(target_session)
                 await websocket.send_text(
                     _frame(
                         {
@@ -1739,22 +2028,46 @@ async def chat_socket(websocket: WebSocket) -> None:
                     )
                 continue
 
-            if kind != "send":
+            if kind not in {"send", "retry"}:
                 continue
 
             attachments = list(payload.get("attachments") or [])
             message = (payload.get("message") or "").strip()
             requested_access = payload.get("access")
+            if requested_access is not None and requested_access not in ACCESS_MODES:
+                await websocket.send_text(_frame({"type": "reject", "message": "无效的权限模式"}))
+                continue
+            retry_id = None
+            original = None
+            if kind == "retry":
+                entries = await load_history(target_session)
+                if (
+                    len(entries) < 2
+                    or entries[-1].id != payload.get("entry_id")
+                    or entries[-1].role != "assistant"
+                    or not entries[-1].empty_response
+                    or entries[-2].role != "user"
+                ):
+                    await websocket.send_text(
+                        _frame({"type": "reject", "message": "只能重试最新的空回答，请刷新会话"})
+                    )
+                    continue
+                retry_id = entries[-1].id
+                original = entries[-2]
+                message, attachments = original.content, original.attachments
+                requested_access = narrow([original.access or "readonly"], requested_access)
             if not message and not attachments:
-                await websocket.send_text(_frame({"type": "error", "message": "消息为空"}))
+                await websocket.send_text(_frame({"type": "reject", "message": "消息为空"}))
                 continue
             meta = await get_meta(target_session)
             if meta is None:
-                await websocket.send_text(_frame({"type": "error", "message": "session not found"}))
+                await websocket.send_text(
+                    _frame({"type": "reject", "message": "session not found"})
+                )
                 continue
             if meta.archived:
                 await websocket.send_text(
-                    _frame({"type": "error", "message": "会话已归档，请先取消归档"})
+                    _frame({"type": "reject", "message": "会话已归档，请先取消归档"})
                 )
                 continue
 
@@ -1763,7 +2076,7 @@ async def chat_socket(websocket: WebSocket) -> None:
                 await websocket.send_text(
                     _frame(
                         {
-                            "type": "error",
+                            "type": "reject",
                             "message": "this session is still answering; wait or reconnect",
                         }
                     )
@@ -1784,15 +2097,17 @@ async def chat_socket(websocket: WebSocket) -> None:
             # Handle registered commands before checking model availability.
             resolved: ModelPreset | None = None
             model_key: str | None = None
-            if COMMANDS.match(message) is None:
+            if retry_id or COMMANDS.match(message) is None:
                 # The session's own model wins over the app-wide default.
                 model_key = payload.get("model") or meta.model or settings.active_model
+                if original and original.model_key:
+                    model_key = original.model_key
                 resolved = await resolve_preset(model_key)
                 if resolved is None:
                     await websocket.send_text(
                         _frame(
                             {
-                                "type": "error",
+                                "type": "reject",
                                 "message": (
                                     "没有可用的模型。请在设置 -> 模型里添加 Provider "
                                     "和至少一个模型，并选中它。"
@@ -1805,7 +2120,7 @@ async def chat_socket(websocket: WebSocket) -> None:
                     await websocket.send_text(
                         _frame(
                             {
-                                "type": "error",
+                                "type": "reject",
                                 "message": (
                                     f"{resolved.name} 没有 API Key。请到设置 -> 模型里补上。"
                                 ),
@@ -1814,7 +2129,7 @@ async def chat_socket(websocket: WebSocket) -> None:
                     )
                     continue
 
-            if model_key and meta.model != model_key:
+            if not retry_id and model_key and meta.model != model_key:
                 # Remember the answering model; the next turn and the composer chip read it.
                 meta.model = model_key
                 await save_meta(meta)
@@ -1824,8 +2139,20 @@ async def chat_socket(websocket: WebSocket) -> None:
 
             workspace = _workspace_path(payload.get("workspace") or run_settings.active_workspace)
             agent = resolve_agent(payload.get("agent") or run_settings.active_agent, workspace)
+            if original and original.agent and original.agent != agent.name:
+                await websocket.send_text(
+                    _frame({"type": "reject", "message": "会话助手已改变，请切回原助手后重试"})
+                )
+                continue
 
             current = target_session
+            # Settings resolution yields to other sockets. Recheck before taking
+            # ownership so two clients cannot both start the same retry.
+            if HUB.latest(current) is not existing or SLOTS.slot(current).editing:
+                await websocket.send_text(
+                    _frame({"type": "reject", "message": "会话已更新，请刷新后重试"})
+                )
+                continue
             channel = await HUB.create(current)
 
             async def _run(
@@ -1836,8 +2163,20 @@ async def chat_socket(websocket: WebSocket) -> None:
                 model_preset: ModelPreset | None,
                 agent_preset: AgentPreset,
                 files: list[dict[str, Any]],
+                handle: PromptHandle | None,
+                access: str | None = requested_access,
+                key: str | None = model_key,
+                retry: str | None = retry_id,
+                first: StreamChannel = channel,
             ) -> None:
                 # The run is independent of this socket; a disconnect stops only the forwarder.
+                if handle is not None:
+                    access = handle.access or access
+                    if handle.model and COMMANDS.match(text) is None:
+                        key = handle.model
+                        model_preset = await resolve_preset(key)
+                        if not model_preset or not model_preset.api_key:
+                            raise ValueError("排队时选择的模型已不可用，请重新选择")
                 await run_turn(
                     ch,
                     session_id=sid,
@@ -1846,13 +2185,21 @@ async def chat_socket(websocket: WebSocket) -> None:
                     preset=model_preset,
                     agent=agent_preset,
                     attachments=files,
-                    requested_access=requested_access,
+                    requested_access=access,
+                    model_key=key,
+                    retry_id=retry if ch is first else None,
+                    prompt_id=handle.id if handle else None,
                 )
 
             async def _drive(
                 ch: StreamChannel,
                 text: str,
                 files: list[dict[str, Any]],
+                current: str = current,
+                run_settings: AppSettings = run_settings,
+                model: ModelPreset | None = model,
+                agent: AgentPreset = agent,
+                run: Any = _run,
             ) -> None:
                 """Run turns until the queue is empty, then close the stream.
 
@@ -1869,11 +2216,12 @@ async def chat_socket(websocket: WebSocket) -> None:
                 current_ch = ch
                 current_text = text
                 current_files = files
+                handle: PromptHandle | None = None
                 summary: dict[str, Any] = {}
                 try:
                     while True:
                         turn = asyncio.create_task(
-                            _run(
+                            run(
                                 current_ch,
                                 current,
                                 current_text,
@@ -1881,6 +2229,7 @@ async def chat_socket(websocket: WebSocket) -> None:
                                 model,
                                 agent,
                                 current_files,
+                                handle,
                             )
                         )
                         current_ch.turn_task = turn
@@ -1892,7 +2241,19 @@ async def chat_socket(websocket: WebSocket) -> None:
                             with suppress(asyncio.CancelledError, Exception):
                                 await asyncio.wait({turn})
                             raise
-                        summary = current_ch.turn_summary or summary
+                        if turn.cancelled() and current_ch.turn_summary is None:
+                            current_ch.turn_summary = {"type": "turn_end", "stopped": True}
+                            await current_ch.publish(current_ch.turn_summary)
+                        if not turn.cancelled() and (failure := turn.exception()) is not None:
+                            if handle is None:
+                                await current_ch.publish(
+                                    {"type": "reject", "message": str(failure)}
+                                )
+                            else:
+                                await current_ch.publish({"type": "error", "message": str(failure)})
+                                current_ch.turn_summary = {"type": "turn_end", "stopped": False}
+                                await current_ch.publish(current_ch.turn_summary)
+                        summary = current_ch.turn_summary or {}
                         handle = await SLOTS.slot(current).take()
                         if handle is None:
                             break
@@ -1902,6 +2263,14 @@ async def chat_socket(websocket: WebSocket) -> None:
                         current_ch.successor = successor
                         current_ch.notify()
                         current_ch = successor
+                        await successor.publish(
+                            {
+                                "type": "prompt_taken",
+                                "handle": handle.to_public(),
+                                **SLOTS.slot(current).snapshot(),
+                            }
+                        )
+                        _notify_queue(current)
                         current_text = handle.content
                         current_files = list(handle.attachments)
                 finally:
@@ -1919,20 +2288,19 @@ async def chat_socket(websocket: WebSocket) -> None:
         for task in list(forward_tasks):
             task.cancel()
         forward_tasks.clear()
-        for task in list(bg_tasks):
-            task.cancel()
-        bg_tasks.clear()
 
 
 @app.get(f"{API}/streams/{{session_id}}")
 async def stream_state(session_id: str) -> dict[str, Any]:
     """Introspection for reconnect logic and debugging."""
-    pending = await SLOTS.slot(session_id).peek()
+    state = SLOTS.slot(session_id).snapshot()
+    pending = state["queue"][0] if state["queue"] else None
     channel = HUB.latest(session_id)
     if channel is None:
         return {
             "active": False,
-            "pending": pending.to_public() if pending is not None else None,
+            "pending": pending,
+            **state,
         }
     return {
         "active": not channel.finished,
@@ -1941,7 +2309,8 @@ async def stream_state(session_id: str) -> dict[str, Any]:
         "error": channel.error,
         "stopping": channel.stop_mode is not None,
         "inject": channel.inject.to_public() if channel.inject is not None else None,
-        "pending": pending.to_public() if pending is not None else None,
+        "pending": pending,
+        **state,
     }
 
 
